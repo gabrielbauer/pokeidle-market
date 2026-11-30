@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7a4bd0"/><stop offset="1" stop-color="#3a1f2a"/></linearGradient>
+    <radialGradient id="coin" cx="0.38" cy="0.35" r="0.75"><stop offset="0" stop-color="#fff3a8"/><stop offset="0.55" stop-color="#f2c14e"/><stop offset="1" stop-color="#b07a12"/></radialGradient>
+    <linearGradient id="gem" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffd1ec"/><stop offset="0.5" stop-color="#f05aa8"/><stop offset="1" stop-color="#a3166a"/></linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="26" fill="url(#bg)" stroke="#d2b0ff" stroke-width="6"/>
+  <!-- rising chart line -->
+  <polyline points="18,98 44,76 62,86 104,40" fill="none" stroke="#3fbf5f" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+  <polygon points="108,30 112,58 86,42" fill="#3fbf5f"/>
+  <!-- coin -->
+  <circle cx="42" cy="84" r="27" fill="url(#coin)" stroke="#6b4a08" stroke-width="5"/>
+  <circle cx="42" cy="84" r="16" fill="none" stroke="#b07a12" stroke-width="4"/>
+  <!-- gem -->
+  <polygon points="86,62 100,48 114,62 100,84" fill="url(#gem)" stroke="#5c0f3e" stroke-width="4" stroke-linejoin="round"/>
+  <polyline points="86,62 114,62" stroke="#5c0f3e" stroke-width="3"/>
+</svg>
