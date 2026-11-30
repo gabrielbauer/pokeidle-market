@@ -33,7 +33,9 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
     let t0 = performance.now();
     const tick = () => performance.now() - t0 > 25;
     const tmp = new Map(), itemsOpen = new Map();
+    let n = 0;
     for (const r of S.open.values()) {
+      if ((++n & 2047) === 0 && tick()) { yield; t0 = performance.now(); }
       if (!(r.price > 0)) continue;
       let t = tmp.get(r.gk);
       if (!t) tmp.set(r.gk, (t = { all: [], h: 0 }));
@@ -59,6 +61,8 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
         // absurdly low for its group (e.g. a gem price inside the coin market): never a reference
         g.floor = prices.length >= 4 ? g.med / 200 : 0;
         g.list = g.all.filter((r) => r.price <= g.cap && r.price >= g.floor).sort((a, b) => (b.f.nota ?? -1) - (a.f.nota ?? -1));
+        g.lve = g.list.map((r) => lvEff(r.f.lv)); // effective level, aligned with g.list
+        g.lnl = g.lve.map((x) => Math.log(x));
         g.min = g.list.length ? Math.min(...g.list.map((r) => r.price)) : prices[0];
         groupCache.set(gk, g);
       }
@@ -68,6 +72,7 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
     for (const gk of groupCache.keys()) if (!groups.has(gk)) groupCache.delete(gk);
     const since = Date.now() - st.salesWindowDays * DAY;
     const sales = new Map(), salesSig = new Map(), itemSales = [];
+    yield; t0 = performance.now();
     for (const e of S.events) {
       if (e.ts < since || !saleTypes().has(e.type) || !(e.price > 0) || e.stack) continue;
       if (e.kind === 'item') { itemSales.push(e); continue; }
@@ -79,8 +84,21 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
       salesSig.set(e.gk, ((salesSig.get(e.gk) || 0) + h32(e.ts) + 3 * h32(e.price)) % 4294967296);
     }
     yield; t0 = performance.now();
+    // item sales by item + currency (rows of the price table carry only the item's name: resolve it once)
+    const byName = new Map([...S.items.values()].map((i) => [String(i.nome).toLowerCase(), i.itemId]));
+    const itemSalesBy = new Map();
+    for (const e of itemSales) {
+      const id = e.f.itemId ?? byName.get(String(e.f.nome).toLowerCase());
+      if (id == null) continue;
+      const k = id + '|' + e.moeda;
+      let a = itemSalesBy.get(k);
+      if (!a) itemSalesBy.set(k, (a = []));
+      a.push(e);
+    }
     const model = yield* fitModelGen(groups);
-    return { groups, sales, salesSig, itemsOpen, itemSales, rate: rate(), model, slopeKey: model.key };
+    yield;
+    const salesModel = fitSalesModel(sales, model);
+    return { groups, sales, salesSig, itemsOpen, itemSales, itemSalesBy, itemMemo: new Map(), rate: rate(), model, salesModel, slopeKey: model.key };
   }
 
   // ---------------------------------------------------------------- price curve
@@ -151,6 +169,61 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
     }
     for (const gk of aCache.keys()) if (!groups.has(gk)) aCache.delete(gk);
     return out;
+  }
+  // ---------------------------------------------------------------- price model fitted on REAL sales
+  // ln(sale price) = A_species + b*nota + c*ln(lvEff/freeLevel), per currency and shiny.
+  // Checked on the price table (fit on the first 70% of 2.4k sales, predict the last 30%):
+  //   comparable real sales (>= 3)  : covers 64%, typical error x1.22
+  //   this model                    : covers 100%, typical error x1.33
+  //   comparable, else this model   : covers 100%, typical error x1.28   <- used
+  // A_species is the species' median residual, shrunk toward the market-wide one when it has few sales
+  // (most common species trade at the same floor: ~25M coins / 4-5 gems).
+  const SHRINK_K = 5;
+  function fitSalesModel(sales, model) {
+    const out = { fits: {}, A: new Map(), key: '' };
+    const keyParts = [];
+    for (const moeda of ['gold', 'orb']) for (const shiny of ['0', '1']) {
+      const gks = [...sales.keys()].filter((gk) => gk.startsWith(`p|${moeda}|`) && gk.endsWith('|' + shiny));
+      let pts = [];
+      for (const gk of gks) {
+        const L = sales.get(gk).filter((e) => e.type === 'sale' && e.f.nota != null);
+        if (L.length < 4) continue;
+        const v = L.map((e) => [e.f.nota, lnL(e.f.lv), Math.log(e.price)]);
+        const m = [0, 1, 2].map((i) => v.reduce((a, p) => a + p[i], 0) / v.length);
+        for (const p of v) pts.push([p[0] - m[0], p[1] - m[1], p[2] - m[2]]);
+      }
+      let fit;
+      if (pts.length >= 40) {
+        fit = ols2(pts);
+        const res = pts.map(([x, l, y]) => Math.abs(y - fit.b * x - fit.c * l));
+        const cut = 2.5 * (U.median(res) || 1);
+        pts = pts.filter((p, i) => res[i] <= cut);
+        fit = ols2(pts);
+        fit.b = Math.round(Math.min(Math.max(fit.b, 0), 12) * 1000) / 1000;
+        fit.c = Math.round(Math.min(Math.max(fit.c, 0), 3) * 1000) / 1000;
+      } else {
+        const sl = model.slope[moeda] || { b: 1.2, c: 0.8 }; // too few sales: borrow the asks curve's slopes
+        fit = { b: sl.b, c: sl.c, borrowed: true };
+      }
+      const resid = (e) => Math.log(e.price) - fit.b * (e.f.nota ?? 0) - fit.c * lnL(e.f.lv);
+      const all = [];
+      for (const gk of gks) for (const e of sales.get(gk)) if (e.type === 'sale' && e.f.nota != null) all.push(resid(e));
+      if (!all.length) continue;
+      const aM = U.median(all);
+      out.fits[moeda + shiny] = { ...fit, aM, n: all.length };
+      keyParts.push(`${moeda}${shiny}:${fit.b},${fit.c},${Math.round(aM * 100)}`);
+      for (const gk of gks) {
+        const r = sales.get(gk).filter((e) => e.type === 'sale' && e.f.nota != null).map(resid);
+        if (r.length) out.A.set(gk, { a: (r.length * U.median(r) + SHRINK_K * aM) / (r.length + SHRINK_K), n: r.length });
+      }
+    }
+    out.key = keyParts.join('|');
+    return out;
+  }
+  function salesPrediction(idx, gk, moeda, f) {
+    const sm = idx.salesModel, fit = sm.fits[moeda + (f.shiny ? '1' : '0')], A = sm.A.get(gk);
+    if (!fit || !A || f.nota == null) return null;
+    return { value: Math.exp(A.a + fit.b * f.nota + fit.c * lnL(f.lv)), n: A.n };
   }
   function curve(idx, gk, moeda, f) {
     const m = idx.model.a.get(gk), sl = idx.model.slope[moeda];
@@ -230,16 +303,21 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
     const out = { moeda, gk, groupN: 0, nBetter: 0, ask: null, askId: null, similarFrom: null, near: null, sales: null, fair: null, basis: null, conf: 'none', cheapest: g?.min ?? null, parkedCap: g?.cap ?? null, list: null };
     const nb = [];
     if (g) {
-      for (const o of g.list) {
+      const fe = lvEff(f.lv), lnF = Math.log(fe), LN15 = Math.log(1.5), hasNota = f.nota != null;
+      const lst = g.list, lve = g.lve, lnl = g.lnl;
+      for (let i = 0; i < lst.length; i++) {
+        const o = lst[i];
         if (o.id === exclude || (f.pid != null && o.f.pid === f.pid)) continue;
         out.groupN++;
-        if (atLeastAsGood(o, f)) {
+        const on = o.f.nota;
+        const better = hasNota && on != null ? on >= f.nota - 0.0005 && lve[i] >= fe : atLeastAsGood(o, f);
+        if (better) {
           out.nBetter++;
           if (out.ask == null || o.price < out.ask) { out.ask = o.price; out.askId = o.id; }
-        } else if (f.nota != null && o.f.nota != null && o.f.nota >= f.nota - st.notaWindow && lvEff(o.f.lv) >= lvEff(f.lv) / 1.5) {
+        } else if (hasNota && on != null && on >= f.nota - st.notaWindow && lve[i] >= fe / 1.5) {
           if (out.similarFrom == null || o.price < out.similarFrom) out.similarFrom = o.price; // slightly worse: a floor
         }
-        const d = dist(o, f);
+        const d = (hasNota && on != null ? Math.abs(on - f.nota) / 0.25 : 1) + Math.abs(lnl[i] - lnF) / LN15;
         if (d <= 2.5) nb.push([d, o.price]);
       }
     }
@@ -266,11 +344,14 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
         last: sl.slice(-8).reverse(),
       };
     }
-    // base: inferred sales when there are enough, else the species' price curve, else similar asks;
-    // never above the cheapest equal-or-better listing.
+    // base, best evidence first: comparable real sales (>= 3); else the model fitted on real sales, when
+    // the species has >= 2 of them; else the asks curve; else similar asks. Never above the cheapest
+    // equal-or-better listing.
     out.curve = curve(idx, gk, moeda, f);
+    out.model = salesPrediction(idx, gk, moeda, f);
     const cands = [];
     if (out.sales && out.sales.n >= st.minSales) cands.push([out.sales.median, out.sales.onlyReal ? `mediana de ${out.sales.n} vendas reais` : `mediana de ${out.sales.n} vendas (inferidas)`]);
+    else if (out.model && out.model.n >= 2) cands.push([out.model.value, `modelo de vendas reais (${out.model.n} da espécie)`]);
     else if (out.curve != null) cands.push([out.curve, `curva da espécie (p${Math.round(st.fairQuantile * 100)})`]);
     else if (out.near) cands.push([out.near.p25, `p25 de ${out.near.n} similares`]);
     if (out.ask != null) cands.push([out.ask, 'mais barato igual ou melhor']);
@@ -285,6 +366,7 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
     }
     const enoughAsks = out.groupN + 1 >= st.minComps;
     if (out.sales?.onlyReal && out.sales.n >= st.minSales) { out.conf = out.sales.n >= 2 * st.minSales ? 'high' : 'ok'; return out; }
+    if (out.basis?.startsWith('modelo')) { out.conf = out.model.n >= 5 ? 'ok' : 'low'; return out; }
     out.conf = out.fair == null ? 'none'
       : (out.sales && out.sales.n >= 2 * st.minSales && enoughAsks) ? 'high'
         : (enoughAsks || (out.sales && out.sales.n >= st.minSales)) ? 'ok' : 'low';
@@ -308,40 +390,44 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
   const dealGroupCache = new Map(); // gk -> { key, list }
   let dealsState = { idx: null, list: [], map: new Map() };
   let dealsJob = null;
-  function groupDeals(idx, gk, g) {
-    const st = PID.settings, out = [];
-    for (const r of g.all) {
-      if (r.kind !== 'pokemon') continue;
-      const v = valueFor(r.f, r.moeda, r.id, idx);
-      const parked = r.price > g.cap;
-      const usable = v.fair != null && (v.groupN + 1 >= st.minComps || (v.sales && v.sales.n >= st.minSales));
-      let discount = usable ? 1 - r.price / v.fair : null;
-      // gem prices are whole numbers: a 1-gem gap is noise
-      if (discount != null && r.moeda === 'orb' && discount > 0 && v.fair - r.price < 2) discount = 0;
-      // A huge "discount" is far more likely a valuation gap than a real bargain: flag it for a manual check.
-      const suspect = (discount != null && discount * 100 > st.maxDeal) || r.price < g.floor;
-      out.push({ r, v, parked, discount, suspect });
-    }
-    return out;
+  function dealOf(idx, g, r, st) {
+    const v = valueFor(r.f, r.moeda, r.id, idx);
+    const parked = r.price > g.cap;
+    const usable = v.fair != null && (v.groupN + 1 >= st.minComps || (v.sales && v.sales.n >= st.minSales) || v.basis?.startsWith('modelo'));
+    let discount = usable ? 1 - r.price / v.fair : null;
+    // gem prices are whole numbers: a 1-gem gap is noise
+    if (discount != null && r.moeda === 'orb' && discount > 0 && v.fair - r.price < 2) discount = 0;
+    // A huge "discount" is far more likely a valuation gap than a real bargain: flag it for a manual check.
+    const suspect = (discount != null && discount * 100 > st.maxDeal) || r.price < g.floor;
+    return { r, v, parked, discount, suspect };
   }
   async function refreshDeals(idx) {
-    const out = [], seen = new Set();
+    const st = PID.settings, out = [], seen = new Set();
     let t0 = performance.now();
+    const pause = async () => { if (performance.now() - t0 > 25) { await PID.yieldNow(); t0 = performance.now(); } };
     for (const [gk, g] of idx.groups) {
       if (!gk.startsWith('p|')) continue;
       seen.add(gk);
-      const key = `${g.sig}|${idx.salesSig.get(gk) || 0}|${idx.slopeKey}|${idx.model.a.get(gk)?.a ?? ''}`;
+      const key = `${g.sig}|${idx.salesSig.get(gk) || 0}|${idx.slopeKey}|${idx.model.a.get(gk)?.a ?? ''}|${idx.salesModel.key}`;
       let c = dealGroupCache.get(gk);
-      if (!c || c.key !== key) { c = { key, list: groupDeals(idx, gk, g) }; dealGroupCache.set(gk, c); }
+      if (!c || c.key !== key) {
+        // big groups cost O(n^2): value them listing by listing, yielding inside the group too
+        const list = [];
+        for (const r of g.all) {
+          if (r.kind !== 'pokemon') continue;
+          list.push(dealOf(idx, g, r, st));
+          await pause();
+        }
+        c = { key, list };
+        dealGroupCache.set(gk, c);
+      }
       for (const d of c.list) out.push(d);
-      if (performance.now() - t0 > 25) { await PID.yieldNow(); t0 = performance.now(); }
+      await pause();
     }
     for (const gk of dealGroupCache.keys()) if (!seen.has(gk)) dealGroupCache.delete(gk);
     dealsState = { idx, list: out, map: new Map(out.map((d) => [d.r.id, d])) };
     PID.emitUi();
   }
-  // UI listeners call deals() from the debounced flush: never rebuild the index inside that task. If the
-  // data changed, rebuild in a task of its own and refresh deals afterwards (the UI is notified).
   function deals() {
     if (!cache.idx || cache.v !== PID.version) {
       // stale or cold: rebuild in slices, then refresh deals; until then answer with the last result
@@ -372,15 +458,22 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
 
   // Items: the game's own 7-day sold average is the fair value; inferred partial sales are shown beside it.
   function itemValue(itemId, moeda) {
+    const idx0 = current(), mk = itemId + '|' + moeda;
+    const hit = idx0.itemMemo.get(mk);
+    if (hit) return hit;
+    const val = itemValueRaw(itemId, moeda);
+    idx0.itemMemo.set(mk, val);
+    return val;
+  }
+  function itemValueRaw(itemId, moeda) {
     const m = S.medias.get(Number(itemId));
     const avg = m?.[moeda] ?? null;
     const rs = S.resumo[String(itemId)] || m?.resumo || null;
     const idx = current();
     const open = idx.itemsOpen.get(Number(itemId))?.[moeda] || [];
     const since = Date.now() - PID.settings.salesWindowDays * DAY;
-    const nm = String(S.items.get(Number(itemId))?.nome ?? '').toLowerCase();
     void since;
-    const sales = idx.itemSales.filter((e) => e.moeda === moeda && (e.f.itemId === Number(itemId) || (e.f.itemId == null && nm && String(e.f.nome).toLowerCase() === nm)));
+    const sales = idx.itemSalesBy.get(Number(itemId) + '|' + moeda) || [];
     const units = sales.reduce((a, e) => a + (e.qty || 1), 0);
     const real = sales.filter((e) => e.type === 'sale'), realUnits = real.reduce((a, e) => a + (e.qty || 1), 0);
     const last = real.slice(-20), lastUnits = last.reduce((a, e) => a + (e.qty || 1), 0);

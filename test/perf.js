@@ -33,7 +33,26 @@ const files = JSON.parse(fs.readFileSync(path.join(EXT, 'manifest.json'))).conte
         if (rnd() < 0.09) hist.push({ id: 9e6 + id, em: Date.now() - rnd() * 4 * 864e5, tipo: 'pokemon', moeda, bruto: Math.max(1, Math.round(base * Math.exp(3 * (nota - 3.5)))), vendedor: 'v', comprador: 'c', pokemonId: id * 13, ficha: { speciesId: sp, nota: +nota.toFixed(3), level: lv, shiny: false } });
       }
     }
+    // like the live market: a few very large groups (common species) ...
+    for (const sp of [2050, 2022, 2048]) for (const moeda of ['gold', 'orb']) for (let k = 0; k < 700; k++) {
+      const nota = 3.5 + rnd() * rnd() * 0.8;
+      rows.push({ id: id++, tipo: 'pokemon', itemId: null, pokemonId: id * 7, qtd: 1, vendedor: 'x', vendedorId: id, moeda, estado: 'aberto',
+        preco: moeda === 'gold' ? Math.round(2.5e7 * (1 + rnd())) : 4 + Math.floor(rnd() * 4), criadoEm: Date.now() - 1e6, compravelEm: Date.now() - 1e6, expiraEm: Date.now() + 1e8,
+        ficha: { nome: 'Big' + sp, speciesId: sp, nota: +nota.toFixed(3), level: 100, potencia: 1, quality: 1.5, shiny: false, ivs: {} } });
+      if (rnd() < 0.2) hist.push({ id: 8e6 + id, em: Date.now() - rnd() * 864e5, tipo: 'pokemon', moeda, bruto: moeda === 'gold' ? 2.5e7 : 4, vendedor: 'v', comprador: 'c', pokemonId: id * 13, ficha: { speciesId: sp, nota: +nota.toFixed(3), level: 100, shiny: false } });
+    }
+    // ... and 30 items with ~3000 listings and ~2600 sales (names only, like the price table)
+    const items = [];
+    for (let it = 0; it < 30; it++) {
+      const itemId = 70000 + it, nome = 'Item ' + it;
+      for (let k = 0; k < 100; k++) items.push({ id: id++, tipo: 'item', itemId, pokemonId: null, qtd: 1 + Math.floor(rnd() * 50), vendedor: 'i', vendedorId: id, moeda: rnd() < 0.7 ? 'gold' : 'orb', estado: 'aberto', preco: 1, criadoEm: Date.now() - 1e7, compravelEm: Date.now() - 1e7, expiraEm: null, ficha: { nome, categoria: 'stone' } });
+      for (let k = 0; k < 87; k++) hist.push({ id: 7e6 + it * 1000 + k, em: Date.now() - rnd() * 864e5, tipo: 'item', descricao: `${1 + Math.floor(rnd() * 100)}× ${nome}`, moeda: rnd() < 0.7 ? 'gold' : 'orb', bruto: 1e5 + Math.floor(rnd() * 1e7), vendedor: 'a', comprador: 'b', pokemonId: null, ficha: null });
+    }
+    for (const r of items) r.preco = r.moeda === 'gold' ? 1e5 + Math.floor(rnd() * 1e6) : 1 + Math.floor(rnd() * 200);
+    const medias = {}; for (let it = 0; it < 30; it++) medias[70000 + it] = { gold: { media: 5e5, unidades: 900 }, orb: { media: 100, unidades: 300 } };
     PID.market._ingestForTest({ t: 'market', aba: 'vitrine', linhas: rows }, null, null);
+    PID.market._ingestForTest({ t: 'market', aba: 'item', linhas: items }, null, null);
+    PID.market._ingestForTest({ t: 'market', aba: 'itens', resumo: {}, medias }, null, null);
     PID.market.ingestHistory({ linhas: hist });
     const T = (fn) => { const t = performance.now(); fn(); return Math.round(performance.now() - t); };
     const longTasks = [];
@@ -60,8 +79,16 @@ const files = JSON.parse(fs.readFileSync(path.join(EXT, 'manifest.json'))).conte
     r.scanLongTasksMs = longTasks.splice(0);
     await window.__prof(false);
     r.slowWarnings = slow;
+    // the game's Itens list with our chips
+    const box = document.createElement('div');
+    box.innerHTML = Array.from({ length: 30 }, (_, i) => `<button class="cmi-linha" data-item="${70000 + i}"><span class="cmi-precos"></span></button>`).join('');
+    document.body.appendChild(box);
     // panel open: time one render of each tab after a data change (cold per-row caches)
     r.panelMs = {};
+    r.badgeLongTasks = []; longTasks.splice(0);
+    PID.market._ingestForTest({ t: 'market', aba: 'vitrine', linhas: rows.filter((x) => x.ficha.speciesId === 2050).slice(0, 24).map((x) => ({ ...x, preco: x.preco + 1 })) }, null, null);
+    await new Promise((res) => setTimeout(res, 6000)); // big group changed: badge -> background refresh
+    r.badgeLongTasks = longTasks.splice(0);
     for (const tab of ['deals', 'items', 'swap', 'sales', 'debug']) {
       PID.panel.open(tab);
       PID.market._ingestForTest({ t: 'market', aba: 'vitrine', linhas: rows.slice(12000, 12024).map((x) => ({ ...x, preco: x.preco + 3 })) }, null, null);

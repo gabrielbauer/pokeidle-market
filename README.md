@@ -93,19 +93,23 @@ what it really sold for recently), minus the gem fee (setting, default 15%). Ran
 "vs market" compares with the market-wide rate. Plans use your wallet (read from the market header) or a typed
 budget, capped at ~1 day of gem sales. Shown in the panel tab and as a chip on each row of the game's Itens list.
 
-## Valuation (v1.2)
-Group = currency + `speciesId` (variants and megas have their own ids) + shiny. Parked asks (> 5× the group's
-lower quartile) and absurdly low ones (< 1/200 of the median) are ignored. Levels up to 250 count as equal.
-- **Price curve** per group: `ln(price) = a + b·nota + c·ln(level/250)`. `b` and `c` are shared by every species
-  of a currency (pooled regression, outliers trimmed, shown in Debug); `a` sits at the **20th percentile** of
-  the group's listings, because cheap asks sell and expensive ones sit (setting "Curve quantile").
-- **Real sales** (price table): with ≥ 3 comparable ones their median is the base. Inferred sales (listings that vanished) are no longer used for prices while the price table is on: checked against it, only ~55% of them were real sales. Item rows of the table carry only `"846× Water Stone"` (no itemId/qtd), so quantity and name are parsed and matched to the item by name. (Inferred, when the table is off: with ≥ 3 comparable sales (nota ±0.35, similar level, 14 days) their median replaces the curve.
-- **Fair = min(base, cheapest equal-or-better listing)**. Gems are whole numbers; a gem deal needs a ≥ 2-gem gap.
-- Deals above 60% are flagged "check" and hidden by default.
-- **Suggested listing price** = just under fair (−2% coins, −1 gem), never below the cheapest slightly-worse listing.
-- Missing currency → converted at the live rate (item 7-day averages) and labelled `conv`. Items: the game's 7-day average.
-- `test/valuation.js` checks it on a synthetic overpriced market: median fair ≈ 1.05× the true clearing price,
-  ~5% of listings flagged, ~90% of those really at or below clearing.
+## Valuation (v2, fitted on real sales)
+Group = currency + `speciesId` (variants and megas have their own ids) + shiny. Levels up to 250 count as equal.
+Base value, best evidence first:
+1. **Comparable real sales** (price table): median of ≥ 3 sales with nota ±0.35 and similar level, last 14 days.
+2. **Model fitted on real sales**: `ln(price) = A_species + b·nota + c·ln(level/250)` per currency and shiny;
+   `b`, `c` from within-species variation of real sales (trimmed); `A_species` = the species' median residual,
+   shrunk toward the market-wide one when it has few sales (common species all trade at ~25M coins / 4–5 gems).
+   Used when the species has ≥ 2 real sales.
+3. **Asks curve** (`a` at the 20th percentile of the group's asks, slopes pooled), then the p25 of similar asks.
+
+**Fair = min(base, cheapest equal-or-better listing).** Gems are whole numbers; a gem deal needs a ≥ 2-gem gap.
+Deals above 60% are flagged "check". Suggested listing price = just under fair. Missing currency → converted.
+Items: the game's 7-day average; Coins → Gems uses the last 20 real item sales.
+
+Checked on 2.4k real sales (`test/pricing-real.js`, learn the first 70%, price the last 30%):
+comparable sales ×1.21 typical error (58% within 25%), model ×1.65 on the harder cases without comparables,
+about 11% below later sale prices (conservative). Inferred sales are not used for prices: only ~55% were real.
 
 ## Listing dialog
 In "Novo anúncio" the suggested coin and gem prices appear under the price field; one click switches the
