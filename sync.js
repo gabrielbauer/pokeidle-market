@@ -1,0 +1,127 @@
+// Sync with the shared local database server (server/pid_server.py), used by every browser profile.
+//  - push: local changes -> POST /ingest (kept in an IndexedDB outbox while the server is down)
+//  - pull: GET /changes?since=seq every 15 s -> merged into memory and the local cache
+//  - lease: only the profile holding the scanner lease runs automatic scans
+//  - first contact: this profile's existing local data is uploaded once
+(function () {
+  'use strict';
+  const PID = globalThis[Symbol.for('pid')];
+  const U = PID.util, S = PID.state;
+
+  let clientId = null;
+  try { clientId = localStorage.getItem('pid.client'); if (!clientId) { clientId = Math.random().toString(36).slice(2, 10); localStorage.setItem('pid.client', clientId); } } catch { clientId = Math.random().toString(36).slice(2, 10); }
+  const lsGet = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+  const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* ignore */ } };
+
+  const st = (PID.syncState = {
+    client: clientId, connected: false, lastOk: 0, lastError: null, seq: lsGet('pid.seq', 0),
+    lease: { granted: false, nick: null, holder: null }, outbox: 0, uploading: null, counts: null,
+  });
+
+  // ---------- transport: page -> bridge.js (isolated world) -> bg.js -> localhost
+  let n = 0;
+  const waiting = new Map();
+  addEventListener('message', (ev) => {
+    const m = ev.data;
+    if (ev.source !== window || !m || m.__pid !== 'res') return;
+    const w = waiting.get(m.id);
+    if (w) { waiting.delete(m.id); m.ok ? w.resolve(m.data) : w.reject(new Error(m.error || 'failed')); }
+  });
+  function call(path, method = 'GET', body) {
+    const id = 'r' + ++n;
+    return new Promise((resolve, reject) => {
+      waiting.set(id, { resolve, reject });
+      postMessage({ __pid: 'req', id, url: PID.settings.serverUrl.replace(/\/$/, '') + path, method, body }, location.origin);
+      U.sleep(30000).then(() => { if (waiting.delete(id)) reject(new Error('server timeout')); });
+    });
+  }
+  const ok = () => { st.connected = true; st.lastOk = Date.now(); st.lastError = null; };
+  const fail = (e) => { if (st.connected) PID.bump(); st.connected = false; st.lastError = e.message; };
+
+  // ---------- push
+  const empty = (b) => !['listings', 'events', 'medias', 'items', 'auctions'].some((k) => b[k]?.length);
+  async function push(batch) {
+    if (empty(batch) || !PID.settings.useServer) return;
+    try { await call('/ingest', 'POST', { client: clientId, ...batch }); ok(); } catch (e) {
+      fail(e);
+      try { await PID.db.putMany('outbox', [{ at: Date.now(), batch }]); st.outbox++; } catch { /* ignore */ }
+    }
+  }
+  async function drainOutbox() {
+    const items = await PID.db.getAll('outbox');
+    st.outbox = items.length;
+    for (const it of items) {
+      await call('/ingest', 'POST', { client: clientId, ...it.batch });
+      await PID.db.del('outbox', [it.k]);
+      st.outbox--;
+    }
+  }
+
+  // ---------- one-time upload of this profile's local history
+  async function uploadLocal() {
+    const key = 'pid.uploaded:' + PID.settings.serverUrl;
+    if (lsGet(key, false)) return;
+    st.uploading = 'reading local data';
+    PID.bump();
+    const stores = ['listings', 'events', 'medias', 'items', 'auctions'];
+    for (const s of stores) {
+      const all = await PID.db.getAll(s);
+      for (let i = 0; i < all.length; i += 2000) {
+        st.uploading = `${s} ${Math.min(i + 2000, all.length)}/${all.length}`;
+        PID.bump();
+        await call('/ingest', 'POST', { client: clientId, [s]: all.slice(i, i + 2000) });
+      }
+    }
+    lsSet(key, true);
+    st.uploading = null;
+  }
+
+  // ---------- pull
+  async function pull() {
+    for (let guard = 0; guard < 200; guard++) {
+      const ch = await call(`/changes?since=${st.seq}&limit=5000`);
+      ok();
+      PID.market.mergeRemote(ch);
+      st.seq = ch.seq;
+      lsSet('pid.seq', st.seq);
+      if (!ch.more) break;
+    }
+  }
+
+  // ---------- lease
+  async function lease() {
+    const want = PID.settings.autoScan && PID.market.canSend();
+    const r = await call('/lease', 'POST', { client: clientId, nick: S.nick || clientId, want });
+    ok();
+    const changed = r.granted !== st.lease.granted || r.nick !== st.lease.nick;
+    st.lease = r;
+    if (changed) PID.bump();
+  }
+
+  let busy = false, lastCounts = 0;
+  async function tick() {
+    if (busy || !S.loaded || !PID.settings.useServer) return;
+    busy = true;
+    try {
+      await uploadLocal();
+      await lease(); // every tick (15 s): cheap, and a free lease is picked up quickly
+      await drainOutbox();
+      await pull();
+      if (Date.now() - lastCounts > 60000) { lastCounts = Date.now(); st.counts = (await call('/health')).counts; }
+    } catch (e) { fail(e); st.uploading = null; } finally { busy = false; }
+  }
+  setInterval(tick, 15000);
+  setTimeout(tick, 1500);
+  setTimeout(tick, 7500); // right after the game's hello + 6 s, to take a free lease at once
+
+  PID.sync = {
+    push, call, tick,
+    // Automatic scans: with the server only the lease holder; without it, per setting.
+    mayScan() {
+      if (!PID.settings.useServer) return true;
+      if (st.connected) return !!st.lease.granted;
+      return PID.settings.scanWhenServerDown;
+    },
+    async resetAndReupload() { lsSet('pid.uploaded:' + PID.settings.serverUrl, false); st.seq = 0; lsSet('pid.seq', 0); await tick(); },
+  };
+})();

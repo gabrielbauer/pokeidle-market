@@ -1,0 +1,306 @@
+// Puts the valuation inside the game's own UI:
+//  - Pokémon detail (#ficha): a value chip under the nota and a "Valor de mercado" card with big
+//    fair-value / suggested-price tiles in coins and gems;
+//  - "Novo anúncio" dialog (#cm-preco): suggested price in coins and gems, one click fills the form;
+//  - market cards (.cm-card, listing id in [data-fav]): deal badge.
+(function () {
+  'use strict';
+  const PID = globalThis[Symbol.for('pid')];
+  const U = PID.util, S = PID.state, esc = U.esc;
+  const ico = (m, px = 16) => U.icon(m, px);
+  const money = (n, m, px) => U.money(n, m, px);
+  const FEE_GOLD = 0.15;
+
+  const CSS = `
+  .pidv{font-family:inherit}
+  .pidv .pv-tiles{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:8px 0 10px}
+  .pidv .pv-tile{border-radius:10px;padding:10px 12px;background:linear-gradient(#3b2230,#2a1820);border:2px solid #6b4350;box-shadow:inset 0 1px 0 #ffffff14}
+  .pidv .pv-tile.gold{border-color:#c79a2b}.pidv .pv-tile.orb{border-color:#d0569b}
+  .pidv .pv-lbl{font-size:11px;font-weight:800;letter-spacing:1px;text-transform:uppercase;opacity:.75}
+  .pidv .pv-big{font-size:28px;font-weight:900;line-height:1.15;margin:2px 0;color:#fff;text-shadow:0 2px 0 #0007}
+  .pidv .pv-big img{width:24px!important;height:24px!important;vertical-align:-3px!important}
+  .pidv .pv-sub{font-size:12px;opacity:.85}
+  .pidv .pv-list{margin-top:6px;padding:5px 8px;border-radius:7px;background:#5a3fa033;border:1px solid #a77be8;font-weight:800;font-size:14px}
+  .pidv .pv-list small{font-weight:600;opacity:.8;font-size:11px}
+  .pidv details{margin-top:6px}
+  .pidv summary{cursor:pointer;font-weight:700;opacity:.85;font-size:12px}
+  .pidv table{width:100%;border-collapse:collapse;margin-top:4px;font-size:12px}
+  .pidv th,.pidv td{padding:4px 6px;text-align:right;border-bottom:1px solid rgba(255,255,255,.08);white-space:nowrap}
+  .pidv th:first-child,.pidv td:first-child{text-align:left;opacity:.8;font-weight:600}
+  .pidv .tag,.pid-chip .tag{display:inline-block;padding:0 6px;border-radius:5px;font-size:10px;font-weight:800;vertical-align:3px;margin-left:5px;color:#fff;text-transform:uppercase}
+  .tag.t-high{background:#2e7d3f}.tag.t-ok{background:#5a3fa0}.tag.t-low{background:#8a6514}.tag.t-none{background:#5c3a45}.tag.t-conv{background:#8250df}
+  .pidv .good{color:#5fe07d;font-weight:800}.pidv .bad{color:#ff7b72;font-weight:800}
+  .pidv .note{margin:6px 0 0;opacity:.65;font-size:11px}
+  .pidv .listed{margin:6px 0;padding:7px 10px;border-radius:8px;background:#1f5a2e44;border:1px solid #3fbf5f;font-weight:700}
+  .pid-chip{margin-top:6px;display:flex;gap:6px;justify-content:center;flex-wrap:wrap}
+  .pid-chip span.v{padding:3px 9px;border-radius:8px;background:#1d1016cc;border:2px solid #a77be8;font-weight:900;font-size:15px;color:#fff}
+  .pid-badge{display:block;margin:5px 0 0;padding:3px 6px;border-radius:7px;font:800 12px/1.35 inherit;text-align:center;color:#fff;background:#5c3a45;border:1px solid #ffffff22}
+  .pid-badge.good{background:linear-gradient(#2f9e4b,#1f6f34);border-color:#7cf09a}.pid-badge.fair{background:#7a5a12}.pid-badge.bad{background:#8a2a2a}
+  .pid-badge small{display:block;font-weight:600;font-size:11px;opacity:.95}
+  .pid-badge img{width:13px!important;height:13px!important}
+  .cm-card.pid-deal{outline:3px solid #3fbf5f;outline-offset:-3px;box-shadow:0 0 14px #3fbf5f66}
+  .pid-swap{display:block;margin-top:3px;padding:1px 6px;border-radius:6px;font-weight:800;font-size:11px;text-align:right;background:#2a1820;border:1px solid #6b4350;white-space:nowrap}
+  .pid-swap.best{background:linear-gradient(#2f9e4b,#1f6f34);border-color:#7cf09a;color:#fff}
+  .pid-swap.ok{border-color:#c79a2b}
+  .pid-swap img{width:12px!important;height:12px!important;vertical-align:-2px}
+  .cmi-linha.pid-best{box-shadow:inset 0 0 0 2px #3fbf5f}
+  .pid-sug{margin:8px 0;padding:8px 10px;border-radius:10px;border:2px solid #a77be8;background:#2a1830}
+  .pid-sug .t{font-weight:800;font-size:12px;letter-spacing:.6px;text-transform:uppercase;opacity:.85;margin-bottom:6px}
+  .pid-sug .bts{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .pid-sug button{cursor:pointer;border-radius:8px;border:2px solid #6b4350;background:#3b2230;color:#fff;padding:6px 8px;text-align:left;font:inherit}
+  .pid-sug button:hover{border-color:#c9a3ff}
+  .pid-sug button b{display:block;font-size:18px;font-weight:900}
+  .pid-sug button small{display:block;opacity:.8;font-size:11px}
+  .pid-sug .n{font-size:11px;opacity:.7;margin-top:6px}`;
+
+  // ---------------------------------------------------------------- ficha parse
+  const digits = (s) => { const m = String(s ?? '').replace(/[.\s]/g, '').match(/\d+/); return m ? Number(m[0]) : null; };
+  function parseFicha(modal) {
+    const out = { title: modal.querySelector('#ficha-titulo')?.textContent.trim() || null };
+    for (const p of modal.querySelectorAll('.fi-placa')) {
+      const v = p.querySelector('b')?.textContent.trim() || '';
+      let m;
+      if ((m = /^#(\d+)$/.exec(v))) out.pid = Number(m[1]);
+      else if ((m = /^#([\d.,\s]+)\s+(\D.*)$/.exec(v))) { out.sp = digits(m[1]); out.nome = m[2].trim(); }
+    }
+    const nota = modal.querySelector('.fi-nota-num[data-nota]');
+    out.nota = nota ? U.num(nota.dataset.nota) : null;
+    out.lv = digits(modal.querySelector('.fi-nivel-chip')?.textContent);
+    out.pot = digits(modal.querySelector('.fi-placa.pk-selo-pot b, .pk-selo-pot b')?.textContent);
+    const q = modal.querySelector('.fi-placa.pk-selo-q b')?.textContent;
+    out.q = q ? U.num(q.replace(/\./g, '').replace(',', '.')) : null;
+    out.ivt = digits(modal.querySelector('.fi-placa.pk-selo-iv b')?.textContent);
+    const lt = digits(modal.querySelector('[data-sprite]')?.dataset.sprite?.split(':')[0]);
+    out.lt = lt;
+    out.shiny = lt != null ? (lt >= 70000 && lt < 80000) || lt >= 85000 : /shiny/i.test(out.title || '');
+    out.mega = (out.sp ?? 0) >= 3000 || (lt ?? 0) >= 80000;
+    if (out.sp == null && out.nome) out.sp = spByName(out.nome);
+    return out;
+  }
+  function spByName(nome) {
+    for (const r of S.open.values()) if (r.kind === 'pokemon' && r.f.nome === nome) return r.f.sp;
+    for (const m of S.mine.values()) if (m.nome === nome) return m.sp;
+    return null;
+  }
+
+  // ---------------------------------------------------------------- shared value view
+  const tag = (conf) => `<span class="tag t-${conf}">${conf}</span>`;
+  const receive = (v, m) => (m === 'gold' && v != null ? `recebe ~${money(Math.floor(v * (1 - FEE_GOLD)), 'gold', 13)}` : m === 'orb' ? 'taxa em faixas (veja o recibo)' : '');
+  function tile(v, m) {
+    const fair = v.fair ?? v.conv ?? null;
+    const head = v.fair != null ? `${money(v.fair, m, 24)}${tag(v.conf)}`
+      : v.conv != null ? `≈ ${money(v.conv, m, 24)}<span class="tag t-conv">conv</span>`
+        : v.similarFrom != null ? `≥ ${money(v.similarFrom, m, 24)}${tag('low')}` : '<span style="font-size:15px;opacity:.7">sem dados</span>';
+    const sub = v.fair != null ? esc(v.basis) : v.conv != null ? 'convertido da outra moeda' : v.similarFrom != null ? 'melhor do mercado: piores pedem isso' : 'nenhum anúncio comparável';
+    return `<div class="pv-tile ${m}">
+      <div class="pv-lbl">${ico(m, 14)} Valor justo · ${m === 'gold' ? 'Coins' : 'Gemas'}</div>
+      <div class="pv-big">${head}</div>
+      <div class="pv-sub">${sub}</div>
+      ${fair != null && v.list != null ? `<div class="pv-list">Anunciar por ${money(v.list, m, 16)}<br><small>${receive(v.list, m)}</small></div>` : ''}
+    </div>`;
+  }
+
+  function renderCard(f) {
+    if (f.sp == null) return `<h3 class="fi-cartao-tit"><span>💰 Valor de mercado</span></h3><p class="note">Não consegui ler a espécie deste pokemon.</p>`;
+    const listing = [...S.open.values()].find((r) => r.kind === 'pokemon' && f.pid != null && r.f.pid === f.pid);
+    const vb = PID.val.valueBoth(f, listing?.id);
+    let listed = '';
+    if (listing) {
+      const d = PID.val.dealById(listing.id), disc = d?.discount;
+      listed = `<div class="listed">No mercado agora por ${money(listing.price, listing.moeda, 16)} (${esc(listing.seller)})${disc != null ? ` · <span class="${disc >= PID.settings.minDeal / 100 ? 'good' : disc < 0 ? 'bad' : ''}">${disc >= 0 ? Math.round(disc * 100) + '% abaixo' : Math.round(-disc * 100) + '% acima'} do justo</span>` : ''}</div>`;
+    }
+    const row = (k, fn) => `<tr><td>${k}</td><td>${fn(vb.gold, 'gold')}</td><td>${fn(vb.orb, 'orb')}</td></tr>`;
+    return `<h3 class="fi-cartao-tit"><span>💰 Valor de mercado</span><em>${esc(f.nome || f.title || '')} · nota ${f.nota ?? '?'} · Nv ${f.lv ?? '?'}${f.shiny ? ' · shiny' : ''}</em></h3>
+      ${listed}
+      <div class="pv-tiles">${tile(vb.gold, 'gold')}${tile(vb.orb, 'orb')}</div>
+      <details><summary>Detalhes (anúncios e vendas)</summary>
+      <table><thead><tr><th></th><th>${ico('gold')} Coins</th><th>${ico('orb')} Gemas</th></tr></thead><tbody>
+      ${row('Mais barato igual ou melhor', (v, m) => (v.ask != null ? `${money(v.ask, m)} <span style="opacity:.6">#${esc(v.askId)}</span>` : '–'))}
+      ${row('Similares (p25–p75)', (v, m) => (v.near ? `${money(v.near.p25, m)} – ${money(v.near.p75, m)} <span style="opacity:.6">(${v.near.n})</span>` : '–'))}
+      ${row('Iguais ou melhores / anunciados', (v) => `${v.nBetter} / ${v.groupN}`)}
+      ${row('Mais barato da espécie', (v, m) => money(v.cheapest, m))}
+      ${row(`Vendas (${PID.settings.salesWindowDays}d, nota ±${PID.settings.notaWindow})`, (v, m) => (v.sales ? `${v.sales.n} · med ${money(v.sales.median, m)}` : '0'))}
+      ${row('Vendas mín – máx', (v, m) => (v.sales ? `${money(v.sales.min, m)} – ${money(v.sales.max, m)}` : '–'))}
+      ${row('Tendência (3d vs antes)', (v) => (v.sales?.trend != null ? `<span class="${v.sales.trend >= 0 ? 'good' : 'bad'}">${v.sales.trend >= 0 ? '▲ +' : '▼ '}${Math.round(v.sales.trend * 100)}%</span>` : '–'))}
+      </tbody></table></details>
+      <p class="note">Mesma espécie #${esc(f.sp)}${f.shiny ? ' (shiny)' : ''}; níveis até ${PID.settings.freeLevel} contam como iguais.
+        Justo = o menor entre vendas inferidas, o mais barato igual-ou-melhor e a mediana dos similares.
+        1 ${ico('orb', 12)} ≈ ${money(vb.rate.value, 'gold', 12)}${vb.rate.live ? '' : ' (padrão)'} · ${S.open.size} anúncios · último scan ${U.ago(S.scan.lastEnd)}.</p>`;
+  }
+
+  function chipHtml(f) {
+    if (f.sp == null) return '';
+    const vb = PID.val.valueBoth(f);
+    const one = (v, m) => { const x = v.fair ?? v.conv; return x != null ? `<span class="v">${v.fair == null ? '≈' : ''}${money(x, m, 16)}</span>` : ''; };
+    const inner = one(vb.gold, 'gold') + one(vb.orb, 'orb');
+    return inner ? `<div class="pid-chip" title="Valor justo (extensão)">${inner}</div>` : '';
+  }
+
+  let lastKey = '';
+  function updateFicha() {
+    const modal = document.getElementById('ficha');
+    if (!modal || modal.classList.contains('hidden') || !modal.querySelector('.fi-corpo')) { lastKey = ''; return; }
+    const f = parseFicha(modal);
+    PID.lastFicha = { ...f, at: Date.now() };
+    const body = modal.querySelector('.fi-corpo');
+    let card = body.querySelector(':scope > .pidv');
+    const key = JSON.stringify(f) + '|' + PID.version;
+    if (card && key === lastKey) return;
+    lastKey = key;
+    if (!card) {
+      card = document.createElement('section');
+      card.className = 'fi-cartao pidv';
+      const hero = body.querySelector(':scope > .fi-heroi');
+      if (hero) hero.after(card); else body.prepend(card);
+    }
+    card.innerHTML = renderCard(f);
+    const placa = modal.querySelector('.fi-palco-placa');
+    if (placa) {
+      let chip = placa.querySelector('.pid-chip-host');
+      if (!chip) { chip = document.createElement('div'); chip.className = 'pid-chip-host'; placa.appendChild(chip); }
+      chip.innerHTML = chipHtml(f);
+    }
+  }
+
+  // ---------------------------------------------------------------- "Novo anúncio" helper
+  // The dialog only shows name + level, so find the Pokémon: last opened ficha, else bag/team frames.
+  function identifyListingTarget(form) {
+    const dlg = form.closest('.modal-caixa, .folha, [class*="caixa"]') || document;
+    const nome = dlg.querySelector('.dlg-ator-nome')?.textContent.trim().replace(/\s*✨\s*/g, '') || '';
+    const lv = digits(dlg.querySelector('.dlg-ator-sub')?.textContent);
+    if (!nome) return null;
+    const shinyDom = !!dlg.querySelector('.dlg-ator [class*="shiny"]');
+    const lf = PID.lastFicha;
+    if (lf && (lf.nome === nome || lf.title === nome) && (lv == null || lf.lv === lv) && Date.now() - lf.at < 3600000) return { f: lf, how: 'ficha aberta' };
+    const mine = [...S.mine.values()].filter((m) => m.nome === nome && (lv == null || m.lv === lv) && (!shinyDom || m.shiny));
+    if (mine.length === 1) return { f: mine[0], how: 'sua mochila' };
+    if (mine.length > 1) { mine.sort((a, b) => (a.nota ?? 0) - (b.nota ?? 0)); return { f: mine[mine.length >> 1], how: `${mine.length} iguais na mochila (nota mediana)`, rough: true }; }
+    const sp = spByName(nome);
+    if (sp == null) return null;
+    return { f: { sp, nome, lv, nota: null, shiny: shinyDom }, how: 'nota desconhecida: abra a ficha antes para um valor exato', rough: true };
+  }
+
+  function updateListingDialog() {
+    const inp = document.getElementById('cm-preco');
+    if (!inp) return;
+    const form = inp.closest('.cm-form');
+    if (!form) return;
+    const t = identifyListingTarget(form);
+    let box = form.querySelector('.pid-sug');
+    if (!t) { box?.remove(); return; }
+    const key = JSON.stringify(t.f) + '|' + PID.version;
+    if (box && box.dataset.key === key) return;
+    if (!box) {
+      box = document.createElement('div');
+      box.className = 'pid-sug';
+      (inp.closest('label') || inp).after(box);
+      box.addEventListener('click', (ev) => {
+        const b = ev.target.closest('button[data-m]');
+        if (!b) return;
+        ev.preventDefault();
+        const btn = form.querySelector(`.cm-moeda[data-moeda="${b.dataset.m}"]`);
+        if (btn && !btn.classList.contains('on') && !btn.disabled) btn.click(); // game switches currency + minimum
+        inp.value = b.dataset.v;
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    }
+    box.dataset.key = key;
+    const vb = PID.val.valueBoth(t.f);
+    const bt = (m) => {
+      const v = vb[m];
+      if (v.list == null) return `<button type="button" disabled><small>${ico(m)} ${m === 'gold' ? 'Coins' : 'Gemas'}</small><b>–</b><small>sem dados</small></button>`;
+      return `<button type="button" data-m="${m}" data-v="${Math.round(v.list)}" title="clique para usar este preço">
+        <small>${ico(m)} ${m === 'gold' ? 'Coins' : 'Gemas'}${v.listConv ? ' (convertido)' : ''}</small>
+        <b>${money(v.list, m, 18)}</b>
+        <small>justo ${money(v.fair ?? v.conv, m, 12)} · ${receive(v.list, m)}</small></button>`;
+    };
+    box.innerHTML = `<div class="t">💰 Preço sugerido (clique para usar)</div><div class="bts">${bt('gold')}${bt('orb')}</div>
+      <div class="n">${esc(t.f.nome)} · nota ${t.f.nota ?? '?'} · Nv ${t.f.lv ?? '?'} · fonte: ${esc(t.how)}. Um pouco abaixo do mais barato comparável, para vender logo.</div>`;
+  }
+
+  // ---------------------------------------------------------------- market cards
+  function updateCards() {
+    const min = PID.settings.minDeal / 100;
+    for (const card of document.querySelectorAll('.cm-card')) {
+      const id = Number(card.querySelector('[data-fav]')?.dataset.fav);
+      if (!id) continue;
+      const key = id + '|' + PID.version;
+      if (card.dataset.pid === key && card.querySelector('.pid-badge')) continue;
+      card.dataset.pid = key;
+      const d = PID.val.dealById(id);
+      let b = card.querySelector('.pid-badge');
+      if (!d) { b?.remove(); card.classList.remove('pid-deal'); continue; }
+      if (!b) {
+        b = document.createElement('div');
+        b.className = 'pid-badge';
+        (card.querySelector('.cm-info') || card).appendChild(b);
+      }
+      const fair = d.v.fair, moeda = d.r.moeda;
+      // fair in both currencies (pokémon only)
+      let both = '';
+      if (d.r.kind === 'pokemon') {
+        const vb = PID.val.valueBoth(d.r.f, d.r.id);
+        const x = (m) => { const v = vb[m].fair ?? vb[m].conv; return v != null ? money(v, m, 12) : '–'; };
+        both = `<small>justo ${x('gold')} · ${x('orb')}</small>`;
+      }
+      let cls = '', text;
+      if (d.parked) text = 'preço estacionado';
+      else if (d.suspect) { text = `verificar: −${Math.round((d.discount ?? 1) * 100)}%?${both}`; }
+      else if (d.discount == null) text = fair != null ? `poucos dados${both}` : 'sem dados';
+      else if (d.discount >= min) { cls = 'good'; text = `−${Math.round(d.discount * 100)}% do justo${both}`; }
+      else if (d.discount >= -0.15) { cls = 'fair'; text = `preço justo${both}`; }
+      else { cls = 'bad'; text = `+${Math.round(-d.discount * 100)}% acima${both}`; }
+      if (d.r.kind === 'item' && fair != null) text += `<small>média 7d ${money(fair, moeda, 12)}</small>`;
+      b.className = 'pid-badge ' + cls;
+      b.innerHTML = text;
+      b.title = d.r.kind === 'item' ? 'vs média de venda dos últimos 7 dias' : `${d.v.basis ?? ''} · ${d.v.groupN} comparáveis, ${d.v.sales?.n ?? 0} vendas inferidas · confiança ${d.v.conf}`;
+      card.classList.toggle('pid-deal', cls === 'good');
+    }
+  }
+
+  // ---------------------------------------------------------------- Itens list: coins -> gems per row
+  let swapCache = { v: -1, map: null };
+  function updateItemRows() {
+    const rows = document.querySelectorAll('.cmi-linha[data-item]');
+    if (!rows.length) return;
+    if (swapCache.v !== PID.version) {
+      const { options } = PID.val.swapOptions(null);
+      swapCache = { v: PID.version, map: new Map(options.map((o, i) => [o.itemId, { ...o, rank: i }])) };
+    }
+    for (const row of rows) {
+      const id = Number(row.dataset.item);
+      const key = id + '|' + PID.version;
+      if (row.dataset.pid === key && row.querySelector('.pid-swap')) continue;
+      row.dataset.pid = key;
+      const o = swapCache.map.get(id);
+      let chip = row.querySelector('.pid-swap');
+      if (!o) { chip?.remove(); row.classList.remove('pid-best'); continue; }
+      if (!chip) { chip = document.createElement('span'); chip.className = 'pid-swap'; (row.querySelector('.cmi-precos') || row).appendChild(chip); }
+      const best = o.rank < 3 && o.vsRate < 0;
+      chip.className = 'pid-swap ' + (best ? 'best' : o.vsRate < 0 ? 'ok' : '');
+      chip.innerHTML = `${best ? '⭐ ' : ''}${money(o.coinsPerGem, 'gold', 12)}/${ico('orb', 12)}`;
+      chip.title = `Trocar coins por gemas: compre a ${U.short(o.buy)} coins, venda a ${o.sell} gemas (recebe ${o.net} após a taxa) = ${U.short(o.coinsPerGem)} coins por gema, ${o.vsRate <= 0 ? Math.round(-o.vsRate * 100) + '% melhor' : Math.round(o.vsRate * 100) + '% pior'} que a média do mercado. ${o.gemSold7d ?? '?'} vendidos em gemas em 7 dias.`;
+      row.classList.toggle('pid-best', best);
+    }
+  }
+
+  // ---------------------------------------------------------------- wiring
+  let pending = false;
+  const run = () => { pending = false; for (const fn of [updateFicha, updateListingDialog, updateCards, updateItemRows]) try { fn(); } catch (e) { console.warn('[pid]', e); } };
+  const schedule = () => { if (pending) return; pending = true; requestAnimationFrame(run); };
+  const OURS = '.pidv, .pid-badge, .pid-sug, .pid-chip-host, .pid-swap';
+  const ours = (n) => n.nodeType === 1 && (n.matches?.(OURS) || n.closest?.(OURS));
+  function start() {
+    const st = document.createElement('style');
+    st.textContent = CSS;
+    document.head.appendChild(st);
+    new MutationObserver((muts) => {
+      if (muts.every((m) => ours(m.target) || (m.addedNodes.length && [...m.addedNodes].every(ours)))) return;
+      schedule();
+    }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden'] });
+    PID.subscribe(schedule);
+    schedule();
+  }
+  PID.inject = { parseFicha, updateFicha, updateCards, updateListingDialog, identifyListingTarget };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true }); else start();
+})();
