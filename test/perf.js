@@ -60,6 +60,17 @@ const files = JSON.parse(fs.readFileSync(path.join(EXT, 'manifest.json'))).conte
     r.scanLongTasksMs = longTasks.splice(0);
     await window.__prof(false);
     r.slowWarnings = slow;
+    // panel open: time one render of each tab after a data change (cold per-row caches)
+    r.panelMs = {};
+    for (const tab of ['deals', 'items', 'swap', 'sales', 'debug']) {
+      PID.panel.open(tab);
+      PID.market._ingestForTest({ t: 'market', aba: 'vitrine', linhas: rows.slice(12000, 12024).map((x) => ({ ...x, preco: x.preco + 3 })) }, null, null);
+      await PID.val.dealsAsync();
+      slow.length = 0;
+      PID.bump();
+      await new Promise((res) => setTimeout(res, 1300));
+      r.panelMs[tab] = slow.map((x) => x.replace('[pid] slow listener ', '')).join(' / ') || '<50';
+    }
     return r;
   });
   console.log(JSON.stringify(out));

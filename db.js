@@ -73,9 +73,9 @@
     // Structured-cloning thousands of listings in one transaction blocks the page for seconds:
     // write in chunks and yield to the main thread between them.
     async putMany(store, arr) {
-      for (let i = 0; i < arr.length; i += 250) {
+      for (let i = 0; i < arr.length; i += 100) {
         if (i) await PID.yieldNow();
-        await tx(store, 'readwrite', (s) => { for (let j = i; j < Math.min(i + 250, arr.length); j++) s.put(arr[j]); });
+        await tx(store, 'readwrite', (s) => { for (let j = i; j < Math.min(i + 100, arr.length); j++) s.put(arr[j]); });
       }
     },
     // Adds and writes the generated key back on each object (so it can be updated later).

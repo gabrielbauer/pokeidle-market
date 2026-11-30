@@ -69,7 +69,7 @@
   PID.viewVersion = 0;
   PID.subscribe = (fn, opts) => {
     const o = typeof opts === 'string' ? { label: opts } : (opts || {});
-    const l = { fn, label: o.label || fn.name || 'listener', ui: !!o.ui };
+    const l = { fn, label: o.label || fn.name || 'listener', ui: !!o.ui }; // label may be a function (current state)
     listeners.push(l);
     return () => { const i = listeners.indexOf(l); if (i >= 0) listeners.splice(i, 1); };
   };
@@ -81,7 +81,7 @@
       const t0 = performance.now();
       try { l.fn(); } catch (e) { console.warn('[pid]', l.label, e); }
       const ms = performance.now() - t0;
-      if (ms > 50) console.warn('[pid] slow listener', Math.round(ms), l.label);
+      if (ms > 50) console.warn('[pid] slow listener', Math.round(ms), typeof l.label === 'function' ? l.label() : l.label);
     }
   }
   const schedule = () => { if (!timer) timer = setTimeout(flush, DEBOUNCE_MS); };

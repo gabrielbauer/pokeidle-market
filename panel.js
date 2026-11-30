@@ -91,7 +91,8 @@
           <th title="fair value in the other currency (converted at the live rate when that market has no data)">Fair other</th>
           <th title="other realistic listings of the same species/variant (+shiny) in this currency">Comps</th>
           <th title="inferred sales with a similar nota/level">Sales</th><th class="l">Conf</th><th>Buy in</th></tr></thead>
-          <tbody id="rows"></tbody></table><div class="empty" id="empty" hidden></div></div>
+          <tbody id="rows"></tbody></table><div class="empty" id="empty" hidden></div>
+          <div style="text-align:center;padding:8px"><button id="more" hidden>Show more</button></div></div>
       </div>
 
       <div class="pane" id="p-items"><div class="tw"><table><thead><tr>
@@ -295,11 +296,33 @@
         <pre>${esc(JSON.stringify(r.row, null, 1))}</pre></td></tr>`;
     }
 
+    // The "Fair other" column needs a second valuation per row: fill it after the table is drawn, in
+    // ~15 ms slices, so a render never blocks (cached on the deal object afterwards).
+    let otherJob = 0;
+    function fillOther(rows) {
+      const job = ++otherJob;
+      const todo = rows.filter((d) => d._other === undefined);
+      let i = 0;
+      const step = () => {
+        if (job !== otherJob || !UI.open || UI.tab !== 'deals') return;
+        const t0 = performance.now();
+        while (i < todo.length && performance.now() - t0 < 15) {
+          const d = todo[i++];
+          const cell = root.querySelector(`td[data-other="${d.r.id}"]`);
+          const html = otherFair(d.r, d);
+          if (cell) cell.innerHTML = html;
+        }
+        if (i < todo.length) setTimeout(step, 0);
+      };
+      if (todo.length) setTimeout(step, 0);
+    }
+    let dealRows = 100; // the list is sorted best-first; drawing hundreds of rows costs tens of ms per render
     function renderDeals() {
       if (!UI.open || UI.tab !== 'deals') return;
       const all = PID.val.deals();
       view = all.filter(pass).sort(SORTS[UI.sort] || SORTS.discount);
-      $('rows').innerHTML = view.slice(0, 250).map((d) => {
+      const shown = view.slice(0, dealRows);
+      $('rows').innerHTML = shown.map((d) => {
         const { r, v, discount } = d, key = String(r.id);
         const cls = discount >= 0.3 ? 'g1' : discount >= minDeal() / 100 ? 'g2' : discount < 0 ? 'bad' : '';
         return `<tr class="r" data-id="${esc(key)}">
@@ -307,10 +330,13 @@
           <td>${r.f.nota ?? '–'}</td><td class="dim">${r.f.lv ?? '–'}</td><td class="dim">${r.f.pot ?? '–'}</td>
           <td><b>${U.money(r.price, r.moeda)}</b></td><td>${U.money(v.fair, r.moeda)}</td>
           <td>${d.suspect ? '<span class="chip" title="discount too large to trust: check it">check</span>' : ''}<span class="pill ${d.suspect ? '' : cls}">${discount == null ? '–' : (discount >= 0 ? '−' : '+') + Math.abs(Math.round(discount * 100)) + '%'}</span></td>
-          <td class="dim">${otherFair(r, d)}</td>
+          <td class="dim" data-other="${esc(key)}">${d._other !== undefined ? d._other : '…'}</td>
           <td class="dim">${v.groupN}</td><td class="dim">${v.sales?.n ?? 0}</td>
           <td class="l"><span class="chip c-${v.conf}">${v.conf}</span></td><td>${eta(r.compravelEm)}</td></tr>` + (expanded.has(key) ? detail(d) : '');
       }).join('');
+      fillOther(shown);
+      $('more').hidden = view.length <= dealRows;
+      $('more').textContent = `Show more (${dealRows} of ${view.length})`;
       const empty = $('empty');
       empty.hidden = view.length > 0;
       empty.textContent = S.open.size === 0
@@ -324,7 +350,8 @@
       const ids = new Set([...S.medias.keys(), ...Object.keys(S.resumo).map(Number)]);
       const rows = [...ids].map((id) => {
         const g = PID.val.itemValue(id, 'gold'), o = PID.val.itemValue(id, 'orb');
-        const best = [...S.open.values()].filter((r) => r.kind === 'item' && r.f.itemId === id).map((r) => PID.val.itemDeal(r)).filter((d) => d.discount != null).sort((a, b) => b.discount - a.discount)[0];
+        const it = PID.val.index().itemsOpen.get(id);
+        const best = (it ? [...it.gold, ...it.orb] : []).map((r) => PID.val.itemDeal(r)).filter((d) => d.discount != null).sort((a, b) => b.discount - a.discount)[0];
         return { id, name: S.items.get(id)?.nome ?? '#' + id, g, o, best };
       }).sort((a, b) => (b.g.soldUnits7d ?? 0) - (a.g.soldUnits7d ?? 0));
       $('itemRows').innerHTML = rows.map(({ id, name, g, o, best }) => `<tr>
@@ -340,6 +367,7 @@
 
     // ---------- coins -> gems
     $('swapBudget').addEventListener('input', () => renderSwap());
+    $('more').addEventListener('click', () => { dealRows += 100; renderDeals(); });
     function renderSwap() {
       if (!UI.open || UI.tab !== 'swap') return;
       const bal = PID.balance();
@@ -365,11 +393,13 @@
     const EV = { sale: 'sold (real)', gone: 'sold?', partial: 'partial sale', expired: 'expired', cancelled: 'cancelled', relist: 'relisted', reappeared: 'reappeared', edit: 'price edit' };
     $('evFilter').addEventListener('change', () => renderSales());
     $('evSearch').addEventListener('input', () => renderSales());
+    const dateFmt = new Intl.DateTimeFormat(undefined, { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    const fmtDate = (ts) => dateFmt.format(ts);
     function renderSales() {
       if (!UI.open || UI.tab !== 'sales') return;
       const fl = $('evFilter').value, q = $('evSearch').value.trim().toLowerCase();
       const evs = [];
-      for (let i = S.events.length - 1; i >= 0 && evs.length < 400; i--) {
+      for (let i = S.events.length - 1; i >= 0 && evs.length < 200; i--) {
         const e = S.events[i];
         if (fl === 'sale' && e.type !== 'sale') continue;
         if (fl === 'inferred' && e.type !== 'gone' && e.type !== 'partial') continue;
@@ -379,7 +409,7 @@
       const c = {}; for (const e of S.events) c[e.type] = (c[e.type] || 0) + 1;
       $('salesInfo').textContent = `last 30 days in memory: ${Object.entries(c).map(([k, n]) => `${EV[k] || k} ${n}`).join(' · ') || 'nothing yet'} · stored: ${S.stats.storedEvents} events, ${S.stats.storedListings} listings`;
       $('salesRows').innerHTML = evs.map((e) => `<tr>
-        <td class="l dim">${new Date(e.ts).toLocaleString()}</td>
+        <td class="l dim">${fmtDate(e.ts)}</td>
         <td class="l ${e.type === 'gone' || e.type === 'partial' ? 'g2' : 'dim'}">${EV[e.type] || e.type}${e.resold ? ' (resold)' : ''}</td>
         <td class="l">${esc(e.f?.nome ?? (S.items.get(e.f?.itemId)?.nome || '#' + e.f?.itemId))}${e.f?.shiny ? ' ✨' : ''}</td>
         <td>${e.f?.nota ?? '–'}</td><td class="dim">${e.f?.lv ?? '–'}</td>
@@ -425,7 +455,7 @@
     function renderAll() { renderStatus(); renderDeals(); renderItems(); renderSwap(); renderSales(); renderDebug(); }
     // UI listener: skipped while the tab is hidden. With the panel closed it only refreshes the $ badge,
     // which reads the last finished deals (never blocks; the refresh runs in the background).
-    PID.subscribe(() => { if (UI.open) renderAll(); else updateBadge(); }, { label: 'panel: tables when open, $ badge when closed', ui: true });
+    PID.subscribe(() => { if (UI.open) renderAll(); else updateBadge(); }, { label: () => (UI.open ? `panel: ${UI.tab} tab` : 'panel: $ badge'), ui: true });
     setInterval(() => { if (UI.open && !document.hidden) { renderStatus(); renderDebug(); } }, 2000);
     setTab(UI.tab);
     if (UI.open) setOpen(true);

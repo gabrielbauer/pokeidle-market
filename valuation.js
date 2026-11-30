@@ -97,11 +97,13 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
   }
   let slopeCache = { at: 0, skey: '', slope: null };
   const aCache = new Map(); // gk -> { key, val }
-  function fitSlopes(groups) {
+  function* fitSlopesGen(groups) {
     const slope = {};
+    let t0 = performance.now();
     for (const moeda of ['gold', 'orb']) {
       let pts = [];
       for (const [gk, g] of groups) {
+        if (performance.now() - t0 > 25) { yield; t0 = performance.now(); }
         if (!gk.startsWith(`p|${moeda}|`) || g.list.length < 6) continue;
         const xs = g.list.filter((r) => r.f.nota != null);
         if (xs.length < 6) continue;
@@ -115,6 +117,7 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
         const res = pts.map(([x, l, y]) => Math.abs(y - fit.b * x - fit.c * l));
         const cut = 2.5 * (U.median(res) || 1);
         pts = pts.filter((p, i) => res[i] <= cut);
+        yield; t0 = performance.now();
       }
       // rounded, so tiny refits don't invalidate every group's cached values
       fit.b = Math.round(Math.min(Math.max(fit.b, 0), 12) * 1000) / 1000; // better nota / level is never worth less
@@ -127,7 +130,7 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
     const st = PID.settings, skey = settingsKey();
     let t0 = performance.now();
     // the slopes describe the whole market and barely move: refit at most once a minute
-    if (!slopeCache.slope || slopeCache.skey !== skey || Date.now() - slopeCache.at > 60000) { slopeCache = { at: Date.now(), skey, slope: fitSlopes(groups) }; yield; t0 = performance.now(); }
+    if (!slopeCache.slope || slopeCache.skey !== skey || Date.now() - slopeCache.at > 60000) { slopeCache = { at: Date.now(), skey, slope: yield* fitSlopesGen(groups) }; yield; t0 = performance.now(); }
     const slope = slopeCache.slope;
     const key = ['gold', 'orb'].map((m) => `${slope[m].b},${slope[m].c}`).join('|');
     const out = { slope, a: new Map(), key };
