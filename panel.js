@@ -118,10 +118,12 @@
 
       <div class="pane" id="p-debug"><div class="pad">
         <div class="kv" id="dbg"></div>
-        <div class="row"><button id="dl">Download protocol log</button><button id="copy">Copy sample listing</button><button id="exp">Export database (JSON)</button></div>
+        <div class="row"><button id="dl">Download protocol log</button><button id="copy">Copy sample listing</button><button id="exp">Export database (JSON)</button><button id="hist" class="pri">Read price table now</button></div>
         <div class="dim">Frame types seen (click one for samples). Market frames are logged in full; other types keep 3 samples each so we can find the bag/team frames.</div>
-        <div class="tw" style="max-height:none"><table><thead><tr><th class="l">Type</th><th>Count</th><th>Last</th></tr></thead><tbody id="cat"></tbody></table></div>
-        <pre id="catSample" hidden></pre>
+        <div id="catBox" hidden style="margin:8px 0;border:2px solid #a77be8;border-radius:10px;padding:8px 10px;background:#24141b">
+          <div class="row" style="margin:0 0 4px"><b id="catTitle"></b><button id="catCopy">Copy</button><button id="catClose">Close</button></div>
+          <pre id="catSample" style="max-height:320px"></pre></div>
+        <div class="tw" style="max-height:none"><table><thead><tr><th class="l">Type (click for samples)</th><th>Count</th><th>Last</th></tr></thead><tbody id="cat"></tbody></table></div>
       </div></div>
 
       <div class="pane" id="p-settings"><div class="pad">
@@ -213,6 +215,9 @@
     $('wipe').addEventListener('click', async () => { if (confirm('Delete every stored listing, sale and snapshot?')) { await PID.market.wipe(); $('status').textContent = 'all data deleted'; } });
 
     // ---------- debug actions
+    $('catClose').addEventListener('click', () => { $('catBox').hidden = true; });
+    $('catCopy').addEventListener('click', async () => { const t = $('catSample').textContent; try { await navigator.clipboard.writeText(t); $('status').textContent = 'sample copied'; } catch { prompt('Copy this:', t); } });
+    $('hist').addEventListener('click', async () => { $('status').textContent = 'reading the price table…'; $('status').textContent = 'price table: ' + await PID.market.runHistory(); });
     $('dl').addEventListener('click', () => U.download('pokeidle-protocol-log.json', JSON.stringify({ at: Date.now(), log: S.log, catalog: [...S.catalog.values()] }, null, 1)));
     $('exp').addEventListener('click', async () => U.download('pokeidle-market-db.json', JSON.stringify(await PID.market.exportAll())));
     $('copy').addEventListener('click', async () => {
@@ -237,6 +242,13 @@
       const tr = e.target.closest('tr.r');
       if (tr) { const id = tr.dataset.id; expanded.has(id) ? expanded.delete(id) : expanded.add(id); renderDeals(); return; }
       const c = e.target.closest('tr[data-cat]');
+      if (c) {
+        const it = S.catalog.get(c.dataset.cat);
+        $('catBox').hidden = false;
+        $('catTitle').textContent = c.dataset.cat + (it?.samples?.length ? ` · ${it.samples.length} sample(s)` : '');
+        $('catSample').textContent = it?.samples?.length ? it.samples.join('\n\n────────\n\n') : '(only counted: this type is in Settings → ignore)';
+        $('catBox').scrollIntoView({ block: 'nearest' });
+      }
       if (c) { const it = S.catalog.get(c.dataset.cat); const pre = $('catSample'); pre.hidden = false; pre.textContent = it?.samples?.length ? it.samples.join('\n\n────────\n\n') : '(no samples kept for this type; untick it in "ignore")'; }
     });
 

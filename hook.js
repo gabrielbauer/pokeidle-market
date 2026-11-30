@@ -480,6 +480,20 @@
     return true;
   }
 
+  // Read only the price table, now (Debug button).
+  async function runHistory() {
+    if (S.scan.running) return 'a scan is running: the price table is its first step';
+    if (!canSend()) return 'game socket not ready yet';
+    S.abort = false;
+    Object.assign(S.scan, { running: true, progress: 'sales table', lastError: null });
+    PID.bump();
+    try { await scanHistory(); return `ok: ${S.scan.lastHistoryNew ?? 0} new sales`; } catch (e) { S.scan.lastError = 'sales table: ' + e.message; return 'error: ' + e.message; } finally {
+      Object.assign(S.scan, { running: false, progress: '' });
+      flush();
+      PID.bump();
+    }
+  }
+
   async function runScan() {
     if (S.scan.running) return false;
     if (!canSend()) { S.scan.lastError = 'game socket not ready yet'; PID.bump(); return false; }
@@ -493,9 +507,10 @@
       await pause();
     };
     try {
+      // real sales first: short when up to date, and the most valuable data
+      if (PID.settings.scanHistory) await step('sales table', scanHistory);
       for (const moeda of PID.settings.pokemonMoedas) await step(`pokemon/${moeda}`, () => scanPokemon(moeda));
       if (PID.settings.scanItems) await step('items', scanItems);
-      if (PID.settings.scanHistory) await step('sales table', scanHistory);
     } finally {
       Object.assign(S.scan, { running: false, lastEnd: Date.now(), progress: '', lastResult: result });
       try { localStorage.setItem('pid.lastScan', JSON.stringify({ lastStart: S.scan.lastStart, lastEnd: S.scan.lastEnd, lastResult: result, lastError: S.scan.lastError })); } catch { /* ignore */ }
@@ -633,7 +648,7 @@
   }
 
   PID.market = {
-    runScan, scanHistory, ingestHistory, stop() { S.abort = true; }, canSend, flush, exportAll, mergeRemote,
+    runScan, runHistory, scanHistory, ingestHistory, stop() { S.abort = true; }, canSend, flush, exportAll, mergeRemote,
     async wipe() { for (const s of ['listings', 'events', 'medias', 'items', 'auctions']) await PID.db.clear(s); S.open.clear(); S.events = []; S.medias.clear(); S.auctions.clear(); S.closedById.clear(); S.goneByPid.clear(); S.evByUk.clear(); refreshCounts(); PID.bump(); },
     _ingestForTest: ingestMarket, _sweepForTest: sweep,
   };
