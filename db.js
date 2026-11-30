@@ -70,9 +70,13 @@
       const s = db.transaction(store, 'readonly').objectStore(store);
       return wrap(index ? s.index(index).getAll(query) : s.getAll(query));
     },
-    putMany(store, arr) {
-      if (!arr.length) return Promise.resolve();
-      return tx(store, 'readwrite', (s) => { for (const o of arr) s.put(o); });
+    // Structured-cloning thousands of listings in one transaction blocks the page for seconds:
+    // write in chunks and yield to the main thread between them.
+    async putMany(store, arr) {
+      for (let i = 0; i < arr.length; i += 250) {
+        if (i) await PID.yieldNow();
+        await tx(store, 'readwrite', (s) => { for (let j = i; j < Math.min(i + 250, arr.length); j++) s.put(arr[j]); });
+      }
     },
     // Adds and writes the generated key back on each object (so it can be updated later).
     async addMany(store, arr) {

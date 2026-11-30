@@ -162,7 +162,7 @@
     PID.lastFicha = { ...f, at: Date.now() };
     const body = modal.querySelector('.fi-corpo');
     let card = body.querySelector(':scope > .pidv');
-    const key = JSON.stringify(f) + '|' + PID.version;
+    const key = JSON.stringify(f) + '|' + PID.viewVersion;
     if (card && key === lastKey) return;
     lastKey = key;
     if (!card) {
@@ -206,7 +206,7 @@
     const t = identifyListingTarget(form);
     let box = form.querySelector('.pid-sug');
     if (!t) { box?.remove(); return; }
-    const key = JSON.stringify(t.f) + '|' + PID.version;
+    const key = JSON.stringify(t.f) + '|' + PID.viewVersion;
     if (box && box.dataset.key === key) return;
     if (!box) {
       box = document.createElement('div');
@@ -242,7 +242,7 @@
     for (const card of document.querySelectorAll('.cm-card')) {
       const id = Number(card.querySelector('[data-fav]')?.dataset.fav);
       if (!id) continue;
-      const key = id + '|' + PID.version;
+      const key = id + '|' + PID.viewVersion;
       if (card.dataset.pid === key && card.querySelector('.pid-badge')) continue;
       card.dataset.pid = key;
       const d = PID.val.dealById(id);
@@ -283,10 +283,10 @@
   function updateItemRows() {
     const rows = document.querySelectorAll('.cmi-linha[data-item]');
     if (!rows.length) return;
-    if (swapCache.v !== PID.version) {
+    if (swapCache.v !== PID.viewVersion) {
       const bal = PID.balance();
       const { options, rate } = PID.val.swapOptions(bal?.gold ?? null);
-      swapCache = { v: PID.version, rate, bal, list: options, map: new Map(options.map((o, i) => [o.itemId, { ...o, rank: i + 1 }])) };
+      swapCache = { v: PID.viewVersion, rate, bal, list: options, map: new Map(options.map((o, i) => [o.itemId, { ...o, rank: i + 1 }])) };
     }
     // ranking card above the list
     const list = rows[0].parentElement;
@@ -306,7 +306,7 @@
     }
     for (const row of rows) {
       const id = Number(row.dataset.item);
-      const key = id + '|' + PID.version;
+      const key = id + '|' + PID.viewVersion;
       if (row.dataset.pid === key && row.querySelector('.pid-swap')) continue;
       row.dataset.pid = key;
       const o = swapCache.map.get(id);
@@ -323,8 +323,26 @@
 
   // ---------------------------------------------------------------- wiring
   let pending = false;
-  const run = () => { pending = false; for (const fn of [updateFicha, updateListingDialog, updateCards, updateItemRows]) try { fn(); } catch (e) { console.warn('[pid]', e); } };
-  const schedule = () => { if (pending) return; pending = true; requestAnimationFrame(run); };
+  // The game mutates the DOM many times per second (battle ticks), so DOM work is throttled to one run
+  // per 400 ms and skipped entirely while the tab is hidden (the visibilitychange flush catches up).
+  let lastRun = 0, throttle = null;
+  const run = () => {
+    pending = false;
+    if (document.hidden) return;
+    lastRun = performance.now();
+    for (const fn of [updateFicha, updateListingDialog, updateCards, updateItemRows]) {
+      const t0 = performance.now();
+      try { fn(); } catch (e) { console.warn('[pid]', e); }
+      const ms = performance.now() - t0;
+      if (ms > 50) console.warn('[pid] slow DOM update', Math.round(ms), fn.name);
+    }
+  };
+  const schedule = () => {
+    if (pending || document.hidden) return;
+    pending = true;
+    const wait = Math.max(0, 400 - (performance.now() - lastRun));
+    if (wait) { clearTimeout(throttle); throttle = setTimeout(() => requestAnimationFrame(run), wait); } else requestAnimationFrame(run);
+  };
   const OURS = '.pidv, .pid-badge, .pid-sug, .pid-chip-host, .pid-swap, .pid-swapcard';
   const ours = (n) => n.nodeType === 1 && (n.matches?.(OURS) || n.closest?.(OURS));
   function start() {
@@ -335,7 +353,7 @@
       if (muts.every((m) => ours(m.target) || (m.addedNodes.length && [...m.addedNodes].every(ours)))) return;
       schedule();
     }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden'] });
-    PID.subscribe(schedule);
+    PID.subscribe(schedule, { label: 'inject: ficha card, listing dialog, market badges, item chips', ui: true });
     schedule();
   }
   PID.inject = { parseFicha, updateFicha, updateCards, updateListingDialog, identifyListingTarget };

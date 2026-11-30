@@ -274,10 +274,13 @@
     const SORTS = { discount: by((d) => d.discount), price: by((d) => d.r.price, false), nota: by((d) => d.r.f.nota), new: by((d) => d.r.firstSeen) };
     const eta = (t) => { if (!t) return '–'; const s = Math.ceil((t - Date.now()) / 1000); return s <= 0 ? 'now' : Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
 
-    function otherFair(r) {
+    function otherFair(r, d) {
+      if (d && d._other !== undefined) return d._other; // deal objects are rebuilt when their group changes
       const om = r.moeda === 'gold' ? 'orb' : 'gold';
       const vb = PID.val.valueBoth(r.f, r.id)[om];
-      return vb.fair != null ? U.money(vb.fair, om) : vb.conv != null ? '≈' + U.money(vb.conv, om) : '–';
+      const out = vb.fair != null ? U.money(vb.fair, om) : vb.conv != null ? '≈' + U.money(vb.conv, om) : '–';
+      if (d) d._other = out;
+      return out;
     }
     function detail({ r, v }) {
       const sales = v.sales;
@@ -304,7 +307,7 @@
           <td>${r.f.nota ?? '–'}</td><td class="dim">${r.f.lv ?? '–'}</td><td class="dim">${r.f.pot ?? '–'}</td>
           <td><b>${U.money(r.price, r.moeda)}</b></td><td>${U.money(v.fair, r.moeda)}</td>
           <td>${d.suspect ? '<span class="chip" title="discount too large to trust: check it">check</span>' : ''}<span class="pill ${d.suspect ? '' : cls}">${discount == null ? '–' : (discount >= 0 ? '−' : '+') + Math.abs(Math.round(discount * 100)) + '%'}</span></td>
-          <td class="dim">${otherFair(r)}</td>
+          <td class="dim">${otherFair(r, d)}</td>
           <td class="dim">${v.groupN}</td><td class="dim">${v.sales?.n ?? 0}</td>
           <td class="l"><span class="chip c-${v.conf}">${v.conf}</span></td><td>${eta(r.compravelEm)}</td></tr>` + (expanded.has(key) ? detail(d) : '');
       }).join('');
@@ -420,8 +423,10 @@
       $('scan').textContent = s.running ? 'Stop' : 'Scan now';
     }
     function renderAll() { renderStatus(); renderDeals(); renderItems(); renderSwap(); renderSales(); renderDebug(); }
-    PID.subscribe(() => { if (UI.open) renderAll(); else updateBadge(); });
-    setInterval(() => { if (UI.open) { renderStatus(); renderDebug(); } }, 2000);
+    // UI listener: skipped while the tab is hidden. With the panel closed it only refreshes the $ badge,
+    // which reads the last finished deals (never blocks; the refresh runs in the background).
+    PID.subscribe(() => { if (UI.open) renderAll(); else updateBadge(); }, { label: 'panel: tables when open, $ badge when closed', ui: true });
+    setInterval(() => { if (UI.open && !document.hidden) { renderStatus(); renderDebug(); } }, 2000);
     setTab(UI.tab);
     if (UI.open) setOpen(true);
   }

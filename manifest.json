@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "PokeIdle Market Value",
-  "version": "3.2.7",
+  "version": "3.3.0",
   "description": "Records the PokeIdle market through the game's own socket, builds a local sales history and shows fair values in coins and gems inside the game.",
   "content_scripts": [
     {

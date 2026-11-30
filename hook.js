@@ -531,13 +531,13 @@
     return true;
   }
 
-  setInterval(() => {
+  PID.every(5000, () => {
     const s = PID.settings;
     if (!S.loaded || !s.autoScan || S.scan.running || !canSend()) return;
     if (PID.sync && !PID.sync.mayScan()) return; // another profile holds the scanner lease
     if (Date.now() - S.scan.lastEnd < s.intervalMin * 60000) return;
     runScan();
-  }, 5000);
+  });
 
   // ------------------------------------------------------------------ persistence
   const strip = (r) => { const { seen, _saved, ...o } = r; return o; };
@@ -566,7 +566,7 @@
     for (const [k, e] of S.closedById) if (Date.now() - e.ts > DAY) S.closedById.delete(k);
     for (const [k, e] of S.goneByPid) if (Date.now() - e.ts > 14 * DAY) S.goneByPid.delete(k);
   }
-  setInterval(flush, 10000);
+  PID.every(10000, flush);
   addEventListener('pagehide', () => { flush(); });
 
   async function load() {
@@ -607,7 +607,7 @@
     try { S.stats.storedListings = await PID.db.count('listings'); S.stats.storedEvents = await PID.db.count('events'); } catch { /* ignore */ }
     PID.bump();
   }
-  setInterval(refreshCounts, 60000);
+  PID.every(60000, refreshCounts);
   load();
 
   // ------------------------------------------------------------------ merge from the shared server

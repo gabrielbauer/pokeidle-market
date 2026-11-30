@@ -36,13 +36,20 @@
     useServer: true,
     scanWhenServerDown: true, // without the server each profile scans on its own
     // debug
-    logAll: true,            // catalog every frame type (with samples), not only market frames
+    logAll: false,           // debug only: catalog every frame type (with samples), not only market frames
     ignoreTypes: ['ping', 'pong', 'batalha'],
   };
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem('pid.settings') || '{}'); } catch { /* blocked */ }
   PID.DEFAULTS = DEFAULTS;
   PID.settings = { ...DEFAULTS, ...saved };
+  // saveSettings stores the whole object, so saved values outlive changed defaults: migrate by version.
+  const SETTINGS_VERSION = 2;
+  if ((saved.settingsVersion ?? 1) < SETTINGS_VERSION) {
+    PID.settings.logAll = false; // v2: the frame catalog is debug-only (it parsed every WebSocket frame)
+    PID.settings.settingsVersion = SETTINGS_VERSION;
+    try { localStorage.setItem('pid.settings', JSON.stringify(PID.settings)); } catch { /* ignore */ }
+  }
   PID.saveSettings = (patch) => {
     Object.assign(PID.settings, patch);
     try { localStorage.setItem('pid.settings', JSON.stringify(PID.settings)); } catch { /* ignore */ }
@@ -50,15 +57,41 @@
   };
 
   // ---------- change notification (debounced)
-  const listeners = new Set();
-  let timer = null;
+  // PID.version     : data changed (listings, events, settings). Valuation caches key on it.
+  // PID.viewVersion : something to redraw. Also bumped by PID.emitUi() (e.g. background deals finished),
+  //                   which must NOT count as a data change or it would retrigger the work it reports.
+  // Listeners: PID.subscribe(fn, { label, ui }). UI listeners are skipped while the tab is hidden; one
+  // flush runs when it becomes visible again. Each listener is timed; slow ones are reported.
+  const listeners = [];
+  const DEBOUNCE_MS = 1000;
+  let timer = null, skippedUi = false;
   PID.version = 0;
-  PID.subscribe = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
-  PID.bump = () => {
-    PID.version++;
-    if (timer) return;
-    timer = setTimeout(() => { timer = null; for (const fn of listeners) try { fn(); } catch (e) { console.warn('[pid]', e); } }, 250);
+  PID.viewVersion = 0;
+  PID.subscribe = (fn, opts) => {
+    const o = typeof opts === 'string' ? { label: opts } : (opts || {});
+    const l = { fn, label: o.label || fn.name || 'listener', ui: !!o.ui };
+    listeners.push(l);
+    return () => { const i = listeners.indexOf(l); if (i >= 0) listeners.splice(i, 1); };
   };
+  function flush() {
+    timer = null;
+    const hidden = document.hidden;
+    for (const l of listeners) {
+      if (l.ui && hidden) { skippedUi = true; continue; }
+      const t0 = performance.now();
+      try { l.fn(); } catch (e) { console.warn('[pid]', l.label, e); }
+      const ms = performance.now() - t0;
+      if (ms > 50) console.warn('[pid] slow listener', Math.round(ms), l.label);
+    }
+  }
+  const schedule = () => { if (!timer) timer = setTimeout(flush, DEBOUNCE_MS); };
+  PID.bump = () => { PID.version++; PID.viewVersion++; schedule(); };
+  PID.emitUi = () => { PID.viewVersion++; schedule(); };
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && skippedUi) { skippedUi = false; schedule(); }
+  });
+  // Yield to the main thread between chunks of work.
+  PID.yieldNow = () => (globalThis.scheduler?.yield ? globalThis.scheduler.yield() : new Promise((r) => setTimeout(r, 0)));
 
   // Stable identity of an event, the same in every profile, so duplicates collapse on the server.
   PID.eventKey = (e) => {
@@ -145,4 +178,10 @@
       setTimeout(fin, ms + (worker ? 3000 : 0));
     });
   })();
+
+  // Repeating timer for data work (persist, server sync, scanner lease, scan scheduling). Uses the Worker
+  // timer, so a hidden tab isn't throttled to once a minute: the scanner's lease (60 s) stays renewed.
+  PID.every = (ms, fn) => {
+    (async () => { for (;;) { await U.sleep(ms); try { await fn(); } catch (e) { console.warn('[pid]', e); } } })();
+  };
 })();

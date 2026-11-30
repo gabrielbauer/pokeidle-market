@@ -32,7 +32,7 @@ const files = JSON.parse(fs.readFileSync(path.join(EXT, 'manifest.json'))).conte
     }
     PID.market._ingestForTest({ t: 'market', aba: 'vitrine', linhas: rows }, null, null);
     await new Promise((r) => setTimeout(r, 2200));
-    const deals = PID.val.deals();
+    const deals = await PID.val.dealsAsync();
     const byId = new Map(rows.map((r) => [r.id, r]));
     const valued = deals.filter((d) => d.discount != null && !d.parked);
     const good = valued.filter((d) => d.discount >= 0.15 && !d.suspect);

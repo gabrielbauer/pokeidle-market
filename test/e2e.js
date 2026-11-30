@@ -142,7 +142,7 @@ const MOCK = `
     await PID.market.runScan();
     await PID.market.flush();
     const types = {}; for (const e of PID.state.events) types[e.type] = (types[e.type] || 0) + 1;
-    const deals = PID.val.deals();
+    const deals = await PID.val.dealsAsync();
     const good = deals.filter((d) => d.discount != null && d.discount >= 0.15).length;
     const parked = deals.filter((d) => d.parked).length;
     const realSales = PID.state.events.filter((e) => e.type === 'sale').length;
@@ -153,8 +153,8 @@ const MOCK = `
     globalThis.__extra = { itemSales: itemSales.length, itemSaleSample: itemSales[0] && { itemId: itemSales[0].f.itemId, qty: itemSales[0].qty, price: itemSales[0].price }, keyFragOrb: { realUnits: kf.realUnits, realAvg: kf.realAvg }, realSales, nkFair: nkVal.fair, nkBasis: nkVal.basis, nkConf: nkVal.conf, swap };
     const swr = PID.state.open.get(globalThis.__swId);
     const switched = { moeda: swr?.moeda, gk: swr?.gk, price: swr?.price };
-    const suspects = PID.val.deals().filter((d) => d.suspect).length;
-    const leav = PID.val.deals().filter((d) => d.r.f.sp === 542).map((d) => [d.r.f.lv, d.r.price, Math.round(d.v.fair), d.discount == null ? null : Math.round(d.discount * 100)]);
+    const suspects = (await PID.val.dealsAsync()).filter((d) => d.suspect).length;
+    const leav = (await PID.val.dealsAsync()).filter((d) => d.r.f.sp === 542).map((d) => [d.r.f.lv, d.r.price, Math.round(d.v.fair), d.discount == null ? null : Math.round(d.discount * 100)]);
     return { extra: globalThis.__extra, switched, suspects, leav, scan1, types, open: PID.state.open.size, deals: deals.length, good, parked, rate: PID.val.rate(), stored: await PID.db.count('events'), gameSaw };
   }, cards);
   console.log(JSON.stringify(result, null, 1));

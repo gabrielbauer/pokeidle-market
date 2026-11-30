@@ -19,36 +19,68 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
 
   let cache = { v: -1, at: 0, idx: null };
 
-  function build() {
-    const st = PID.settings;
-    const groups = new Map();
+  // ---------------------------------------------------------------- incremental index
+  // Rebuilt at most every 2 s while data streams in, but only groups whose listings changed are
+  // recomputed: each group carries a cheap signature (count + hash of id/price/nota/level + settings).
+  const groupCache = new Map(); // gk -> group
+  const h32 = (x) => Math.imul((Math.round(x) % 2147483647) | 0, 2654435761) >>> 0;
+  const settingsKey = () => { const st = PID.settings; return [st.parkedFactor, st.fairQuantile, st.freeLevel, st.minComps, st.minSales, st.notaWindow, st.neighbours, st.salesWindowDays, st.maxDeal, st.scanHistory].join(','); };
+
+  // A generator so the same code runs either in one go (index(), for synchronous callers) or in
+  // ~25 ms slices that yield to the page (indexAsync(), used by the background refresh).
+  function* buildGen() {
+    const st = PID.settings, skey = settingsKey();
+    let t0 = performance.now();
+    const tick = () => performance.now() - t0 > 25;
+    const tmp = new Map(), itemsOpen = new Map();
     for (const r of S.open.values()) {
       if (!(r.price > 0)) continue;
-      let g = groups.get(r.gk);
-      if (!g) groups.set(r.gk, (g = { all: [], list: [], cap: Infinity }));
-      g.all.push(r);
+      let t = tmp.get(r.gk);
+      if (!t) tmp.set(r.gk, (t = { all: [], h: 0 }));
+      t.all.push(r);
+      t.h = (t.h + h32(r.id) + 3 * h32(r.price) + 5 * h32((r.f.nota ?? 0) * 1000) + 7 * h32(r.f.lv ?? 0)) % 4294967296;
+      if (r.kind === 'item') {
+        let it = itemsOpen.get(r.f.itemId);
+        if (!it) itemsOpen.set(r.f.itemId, (it = { gold: [], orb: [] }));
+        it[r.moeda]?.push(r);
+      }
     }
-    for (const g of groups.values()) {
-      const prices = U.sorted(g.all.map((r) => r.price));
-      g.lowQ = U.quantile(prices, 0.25);
-      g.med = U.quantile(prices, 0.5);
-      g.cap = prices.length >= 4 ? st.parkedFactor * g.lowQ : Infinity;
-      // absurdly low for its group (e.g. a gem price inside the coin market): never a reference
-      g.floor = prices.length >= 4 ? g.med / 200 : 0;
-      g.list = g.all.filter((r) => r.price <= g.cap && r.price >= g.floor).sort((a, b) => (b.f.nota ?? -1) - (a.f.nota ?? -1));
-      g.min = g.list.length ? Math.min(...g.list.map((r) => r.price)) : prices[0];
+    for (const it of itemsOpen.values()) { it.gold.sort((x, y) => x.price - y.price); it.orb.sort((x, y) => x.price - y.price); }
+    const groups = new Map();
+    for (const [gk, t] of tmp) {
+      const sig = `${t.all.length}:${t.h}:${skey}`;
+      let g = groupCache.get(gk);
+      if (!g || g.sig !== sig) {
+        g = { sig, all: t.all, list: [], cap: Infinity };
+        const prices = U.sorted(g.all.map((r) => r.price));
+        g.lowQ = U.quantile(prices, 0.25);
+        g.med = U.quantile(prices, 0.5);
+        g.cap = prices.length >= 4 ? st.parkedFactor * g.lowQ : Infinity;
+        // absurdly low for its group (e.g. a gem price inside the coin market): never a reference
+        g.floor = prices.length >= 4 ? g.med / 200 : 0;
+        g.list = g.all.filter((r) => r.price <= g.cap && r.price >= g.floor).sort((a, b) => (b.f.nota ?? -1) - (a.f.nota ?? -1));
+        g.min = g.list.length ? Math.min(...g.list.map((r) => r.price)) : prices[0];
+        groupCache.set(gk, g);
+      }
+      groups.set(gk, g);
+      if (tick()) { yield; t0 = performance.now(); }
     }
+    for (const gk of groupCache.keys()) if (!groups.has(gk)) groupCache.delete(gk);
     const since = Date.now() - st.salesWindowDays * DAY;
-    const sales = new Map();
+    const sales = new Map(), salesSig = new Map(), itemSales = [];
     for (const e of S.events) {
       if (e.ts < since || !saleTypes().has(e.type) || !(e.price > 0) || e.stack) continue;
+      if (e.kind === 'item') { itemSales.push(e); continue; }
       const g = groups.get(e.gk);
       if (g && (e.price < g.floor || e.price > g.cap)) continue; // mislabelled currency or troll price
       let a = sales.get(e.gk);
       if (!a) sales.set(e.gk, (a = []));
       a.push(e);
+      salesSig.set(e.gk, ((salesSig.get(e.gk) || 0) + h32(e.ts) + 3 * h32(e.price)) % 4294967296);
     }
-    return { groups, sales, rate: rate(), model: fitModel(groups) };
+    yield; t0 = performance.now();
+    const model = yield* fitModelGen(groups);
+    return { groups, sales, salesSig, itemsOpen, itemSales, rate: rate(), model, slopeKey: model.key };
   }
 
   // ---------------------------------------------------------------- price curve
@@ -63,12 +95,14 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
     if (Math.abs(det) < 1e-9) return { b: sxx > 1e-9 ? sxy / sxx : 0, c: 0 };
     return { b: (sxy * sll - sly * sxl) / det, c: (sly * sxx - sxy * sxl) / det };
   }
-  function fitModel(groups) {
-    const st = PID.settings, out = { slope: {}, a: new Map() };
+  let slopeCache = { at: 0, skey: '', slope: null };
+  const aCache = new Map(); // gk -> { key, val }
+  function fitSlopes(groups) {
+    const slope = {};
     for (const moeda of ['gold', 'orb']) {
-      const gs = [...groups.entries()].filter(([gk, g]) => gk.startsWith(`p|${moeda}|`) && g.list.length >= 6);
       let pts = [];
-      for (const [, g] of gs) {
+      for (const [gk, g] of groups) {
+        if (!gk.startsWith(`p|${moeda}|`) || g.list.length < 6) continue;
         const xs = g.list.filter((r) => r.f.nota != null);
         if (xs.length < 6) continue;
         const v = xs.map((r) => [r.f.nota, lnL(r.f.lv), Math.log(r.price)]);
@@ -82,17 +116,37 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
         const cut = 2.5 * (U.median(res) || 1);
         pts = pts.filter((p, i) => res[i] <= cut);
       }
-      fit.b = Math.min(Math.max(fit.b, 0), 12); // better nota / level is never worth less
-      fit.c = Math.min(Math.max(fit.c, 0), 3);
-      out.slope[moeda] = { ...fit, n: pts.length };
-      for (const [gk, g] of groups) {
-        if (!gk.startsWith(`p|${moeda}|`) || g.list.length < st.minComps) continue;
+      // rounded, so tiny refits don't invalidate every group's cached values
+      fit.b = Math.round(Math.min(Math.max(fit.b, 0), 12) * 1000) / 1000; // better nota / level is never worth less
+      fit.c = Math.round(Math.min(Math.max(fit.c, 0), 3) * 1000) / 1000;
+      slope[moeda] = { ...fit, n: pts.length };
+    }
+    return slope;
+  }
+  function* fitModelGen(groups) {
+    const st = PID.settings, skey = settingsKey();
+    let t0 = performance.now();
+    // the slopes describe the whole market and barely move: refit at most once a minute
+    if (!slopeCache.slope || slopeCache.skey !== skey || Date.now() - slopeCache.at > 60000) { slopeCache = { at: Date.now(), skey, slope: fitSlopes(groups) }; yield; t0 = performance.now(); }
+    const slope = slopeCache.slope;
+    const key = ['gold', 'orb'].map((m) => `${slope[m].b},${slope[m].c}`).join('|');
+    const out = { slope, a: new Map(), key };
+    for (const [gk, g] of groups) {
+      if (!gk.startsWith('p|') || g.list.length < st.minComps) continue;
+      const fit = slope[gk.startsWith('p|gold|') ? 'gold' : 'orb'];
+      const ck = g.sig + '|' + key;
+      let c = aCache.get(gk);
+      if (!c || c.key !== ck) {
         const notas = g.list.map((r) => r.f.nota).filter((x) => x != null);
         const nMean = notas.length ? notas.reduce((a, x) => a + x, 0) / notas.length : 0;
         const res = U.sorted(g.list.map((r) => Math.log(r.price) - fit.b * (r.f.nota ?? nMean) - fit.c * lnL(r.f.lv)));
-        out.a.set(gk, { a: U.quantile(res, st.fairQuantile), nMean, n: g.list.length });
+        c = { key: ck, val: { a: U.quantile(res, st.fairQuantile), nMean, n: g.list.length } };
+        aCache.set(gk, c);
+        if (performance.now() - t0 > 25) { yield; t0 = performance.now(); }
       }
+      out.a.set(gk, c.val);
     }
+    for (const gk of aCache.keys()) if (!groups.has(gk)) aCache.delete(gk);
     return out;
   }
   function curve(idx, gk, moeda, f) {
@@ -101,11 +155,37 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
     return Math.exp(m.a + sl.b * (f.nota ?? m.nMean) + sl.c * lnL(f.lv));
   }
 
+  const runSync = (gen) => { let r; while (!(r = gen.next()).done); return r.value; };
   function index() {
     // Rebuilding is cheap but not free; at most every 2 s while data streams in.
-    if (cache.v !== PID.version && Date.now() - cache.at > 2000) cache = { v: PID.version, at: Date.now(), idx: build(), deals: null };
-    if (!cache.idx) cache = { v: PID.version, at: Date.now(), idx: build(), deals: null };
+    if (!cache.idx || (cache.v !== PID.version && Date.now() - cache.at > 2000)) {
+      const v = PID.version;
+      cache = { v, at: Date.now(), idx: runSync(buildGen()) };
+    }
     return cache.idx;
+  }
+  // For UI code: the current index, refreshed in the background when stale (only a cold start builds
+  // synchronously).
+  function current() {
+    if (!cache.idx) return index();
+    if (cache.v !== PID.version) indexAsync();
+    return cache.idx;
+  }
+  let asyncBuild = null;
+  function indexAsync() {
+    if (cache.idx && (cache.v === PID.version || Date.now() - cache.at <= 2000)) return Promise.resolve(cache.idx);
+    if (!asyncBuild) {
+      asyncBuild = (async () => {
+        const v = PID.version, gen = buildGen();
+        let r;
+        while (!(r = gen.next()).done) await PID.yieldNow();
+        // a synchronous index() may have finished a newer build meanwhile
+        if (!cache.idx || cache.v <= v) cache = { v, at: Date.now(), idx: r.value };
+        PID.emitUi(); // views that used the stale index redraw (not a data change: no loop)
+        return cache.idx;
+      })().finally(() => { asyncBuild = null; });
+    }
+    return asyncBuild;
   }
 
   // Gold per gem from the items' 7-day sold averages, volume-weighted.
@@ -140,8 +220,8 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
   }
 
   // f: pokemon features {sp, shiny, nota, lv, pot, q, pid}; exclude: listing id to leave out.
-  function valueFor(f, moeda, exclude) {
-    const st = PID.settings, idx = index();
+  function valueFor(f, moeda, exclude, idxArg) {
+    const st = PID.settings, idx = idxArg || current();
     const gk = PID.groupKey('pokemon', moeda, f);
     const g = idx.groups.get(gk);
     const out = { moeda, gk, groupN: 0, nBetter: 0, ask: null, askId: null, similarFrom: null, near: null, sales: null, fair: null, basis: null, conf: 'none', cheapest: g?.min ?? null, parkedCap: g?.cap ?? null, list: null };
@@ -210,7 +290,7 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
 
   // Both currencies, with a converted value where one is missing.
   function valueBoth(f, exclude) {
-    const r = index().rate;
+    const r = current().rate;
     const gold = valueFor(f, 'gold', exclude), orb = valueFor(f, 'orb', exclude);
     if (gold.fair == null && orb.fair != null) { gold.conv = orb.fair * r.value; gold.list = undercut(gold.conv, 'gold'); gold.listConv = true; }
     if (orb.fair == null && gold.fair != null) { orb.conv = Math.max(1, Math.round(gold.fair / r.value)); orb.list = undercut(orb.conv, 'orb'); orb.listConv = true; }
@@ -218,33 +298,73 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
   }
 
   // Every open Pokémon listing with its value and deal %.
-  function deals() {
-    index();
-    if (cache.deals) return cache.deals;
+  // Computed in the background, group by group, yielding every ~25 ms so no task blocks the page; groups
+  // whose listings, sales and curve are unchanged reuse their previous results. deals() never blocks:
+  // it returns the last finished result and starts a refresh when the data changed; PID.emitUi() tells
+  // the UI when the refresh is done.
+  const dealGroupCache = new Map(); // gk -> { key, list }
+  let dealsState = { idx: null, list: [], map: new Map() };
+  let dealsJob = null;
+  function groupDeals(idx, gk, g) {
     const st = PID.settings, out = [];
-    for (const r of S.open.values()) {
-      if (r.kind !== 'pokemon' || !(r.price > 0)) continue;
-      const v = valueFor(r.f, r.moeda, r.id);
-      const g = index().groups.get(r.gk);
-      const parked = g ? r.price > g.cap : false;
+    for (const r of g.all) {
+      if (r.kind !== 'pokemon') continue;
+      const v = valueFor(r.f, r.moeda, r.id, idx);
+      const parked = r.price > g.cap;
       const usable = v.fair != null && (v.groupN + 1 >= st.minComps || (v.sales && v.sales.n >= st.minSales));
       let discount = usable ? 1 - r.price / v.fair : null;
       // gem prices are whole numbers: a 1-gem gap is noise
       if (discount != null && r.moeda === 'orb' && discount > 0 && v.fair - r.price < 2) discount = 0;
       // A huge "discount" is far more likely a valuation gap than a real bargain: flag it for a manual check.
-      const suspect = (discount != null && discount * 100 > st.maxDeal) || (g && r.price < g.floor);
+      const suspect = (discount != null && discount * 100 > st.maxDeal) || r.price < g.floor;
       out.push({ r, v, parked, discount, suspect });
     }
-    cache.deals = out;
-    cache.dealMap = new Map(out.map((d) => [d.r.id, d]));
     return out;
+  }
+  async function refreshDeals(idx) {
+    const out = [], seen = new Set();
+    let t0 = performance.now();
+    for (const [gk, g] of idx.groups) {
+      if (!gk.startsWith('p|')) continue;
+      seen.add(gk);
+      const key = `${g.sig}|${idx.salesSig.get(gk) || 0}|${idx.slopeKey}|${idx.model.a.get(gk)?.a ?? ''}`;
+      let c = dealGroupCache.get(gk);
+      if (!c || c.key !== key) { c = { key, list: groupDeals(idx, gk, g) }; dealGroupCache.set(gk, c); }
+      for (const d of c.list) out.push(d);
+      if (performance.now() - t0 > 25) { await PID.yieldNow(); t0 = performance.now(); }
+    }
+    for (const gk of dealGroupCache.keys()) if (!seen.has(gk)) dealGroupCache.delete(gk);
+    dealsState = { idx, list: out, map: new Map(out.map((d) => [d.r.id, d])) };
+    PID.emitUi();
+  }
+  // UI listeners call deals() from the debounced flush: never rebuild the index inside that task. If the
+  // data changed, rebuild in a task of its own and refresh deals afterwards (the UI is notified).
+  function deals() {
+    if (!cache.idx || cache.v !== PID.version) {
+      // stale or cold: rebuild in slices, then refresh deals; until then answer with the last result
+      if (!dealsJob) dealsJob = indexAsync().then((idx) => (dealsState.idx !== idx ? refreshDeals(idx) : null)).catch((e) => console.warn('[pid] deals', e)).finally(() => { dealsJob = null; });
+      return dealsState.list;
+    }
+    const idx = cache.idx;
+    if (dealsState.idx !== idx && !dealsJob) dealsJob = refreshDeals(idx).catch((e) => console.warn('[pid] deals', e)).finally(() => { dealsJob = null; });
+    return dealsState.list;
+  }
+  // Fresh deals (waits for the background refresh). For tests and exports.
+  async function dealsAsync() {
+    for (let i = 0; i < 50; i++) {
+      deals();
+      if (!dealsJob && dealsState.idx === cache.idx && cache.v === PID.version) return dealsState.list;
+      if (dealsJob) await dealsJob; else await indexAsync();
+      if (cache.v !== PID.version && Date.now() - cache.at <= 2000) await new Promise((r) => setTimeout(r, 2050 - (Date.now() - cache.at)));
+    }
+    return dealsState.list;
   }
   const dealById = (id) => {
     const r = S.open.get(id);
     if (!r) return null;
     if (r.kind === 'item') return itemDeal(r);
     deals();
-    return cache.dealMap.get(id) || null;
+    return dealsState.map.get(id) || null;
   };
 
   // Items: the game's own 7-day sold average is the fair value; inferred partial sales are shown beside it.
@@ -252,10 +372,12 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
     const m = S.medias.get(Number(itemId));
     const avg = m?.[moeda] ?? null;
     const rs = S.resumo[String(itemId)] || m?.resumo || null;
-    const open = [...S.open.values()].filter((r) => r.kind === 'item' && r.f.itemId === Number(itemId) && r.moeda === moeda).sort((a, b) => a.price - b.price);
+    const idx = current();
+    const open = idx.itemsOpen.get(Number(itemId))?.[moeda] || [];
     const since = Date.now() - PID.settings.salesWindowDays * DAY;
     const nm = String(S.items.get(Number(itemId))?.nome ?? '').toLowerCase();
-    const sales = S.events.filter((e) => e.kind === 'item' && (e.f.itemId === Number(itemId) || (e.f.itemId == null && nm && String(e.f.nome).toLowerCase() === nm)) && e.moeda === moeda && e.ts >= since && saleTypes().has(e.type) && !e.stack);
+    void since;
+    const sales = idx.itemSales.filter((e) => e.moeda === moeda && (e.f.itemId === Number(itemId) || (e.f.itemId == null && nm && String(e.f.nome).toLowerCase() === nm)));
     const units = sales.reduce((a, e) => a + (e.qty || 1), 0);
     const real = sales.filter((e) => e.type === 'sale'), realUnits = real.reduce((a, e) => a + (e.qty || 1), 0);
     const last = real.slice(-20), lastUnits = last.reduce((a, e) => a + (e.qty || 1), 0);
@@ -278,9 +400,17 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
   // ---------------------------------------------------------------- coins -> gems
   // Buy an item with coins at the cheapest asks, sell it for gems just under the cheapest gem ask
   // (never above what it really sells for), pay the market fee. Lower coins-per-gem = better.
+  let swapCache = { idx: null, budget: undefined, fee: null, val: null };
   function swapOptions(budget) {
-    const st = PID.settings, fee = st.gemFeePct / 100, rate = index().rate.value;
-    const ids = new Set([...S.open.values()].filter((r) => r.kind === 'item' && r.moeda === 'gold').map((r) => r.f.itemId));
+    const idx = current();
+    if (swapCache.idx === idx && swapCache.budget === budget && swapCache.fee === PID.settings.gemFeePct) return swapCache.val;
+    const val = swapOptionsUncached(budget, idx);
+    swapCache = { idx, budget, fee: PID.settings.gemFeePct, val };
+    return val;
+  }
+  function swapOptionsUncached(budget, idx) {
+    const st = PID.settings, fee = st.gemFeePct / 100, rate = idx.rate.value;
+    const ids = new Set([...idx.itemsOpen.entries()].filter(([, it]) => it.gold.length).map(([id]) => id));
     const out = [];
     for (const id of ids) {
       const rs = S.resumo[String(id)];
@@ -291,7 +421,7 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
       const sell = Math.max(1, Math.floor(o.minAsk != null ? Math.min(o.minAsk - 1, gemRef) : gemRef));
       const net = Math.floor(sell * (1 - fee));
       if (net < 1) continue;
-      const asks = [...S.open.values()].filter((r) => r.kind === 'item' && r.moeda === 'gold' && r.f.itemId === id).sort((a, b) => a.price - b.price);
+      const asks = idx.itemsOpen.get(id)?.gold || [];
       // walk the coin asks while each unit still beats the market rate, within the budget
       let spent = 0, units = 0;
       const steps = [];
@@ -318,5 +448,5 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
     return { rate, fee, options: out.sort((a, b) => a.coinsPerGem - b.coinsPerGem) };
   }
 
-  PID.val = { swapOptions, model: () => index().model, undercut, lvEff, index, rate: () => index().rate, valueFor, valueBoth, deals, dealById, itemValue, itemDeal, FALLBACK_RATE };
+  PID.val = { dealsAsync, swapOptions, model: () => current().model, undercut, lvEff, index, rate: () => current().rate, valueFor, valueBoth, deals, dealById, itemValue, itemDeal, FALLBACK_RATE };
 })();

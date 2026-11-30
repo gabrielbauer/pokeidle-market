@@ -54,18 +54,36 @@
 
   // ---------- push
   const empty = (b) => !['listings', 'events', 'medias', 'items', 'auctions'].some((k) => b[k]?.length);
+  // Large batches (a whole scan's listings) are sent in pieces: each postMessage structured-clones its
+  // payload on the main thread, so one 24k-listing message would block the page for seconds.
+  function pieces(batch, size = 500) {
+    const out = [];
+    for (const k of ['listings', 'events', 'medias', 'items', 'auctions']) {
+      const a = batch[k] || [];
+      for (let i = 0; i < a.length; i += size) out.push({ [k]: a.slice(i, i + size) });
+    }
+    return out;
+  }
   async function push(batch) {
     if (empty(batch) || !PID.settings.useServer) return;
-    try { await call('/ingest', 'POST', { client: clientId, ...batch }); ok(); } catch (e) {
-      fail(e);
-      try { await PID.db.putMany('outbox', [{ at: Date.now(), batch }]); st.outbox++; } catch { /* ignore */ }
+    const parts = pieces(batch);
+    for (let i = 0; i < parts.length; i++) {
+      if (i) await PID.yieldNow();
+      try { await call('/ingest', 'POST', { client: clientId, ...parts[i] }); ok(); } catch (e) {
+        fail(e);
+        // keep the rest for later, in one outbox entry
+        const rest = {};
+        for (const p of parts.slice(i)) for (const [k, v] of Object.entries(p)) (rest[k] = rest[k] || []).push(...v);
+        try { await PID.db.putMany('outbox', [{ at: Date.now(), batch: rest }]); st.outbox++; } catch { /* ignore */ }
+        return;
+      }
     }
   }
   async function drainOutbox() {
     const items = await PID.db.getAll('outbox');
     st.outbox = items.length;
     for (const it of items) {
-      await call('/ingest', 'POST', { client: clientId, ...it.batch });
+      for (const p of pieces(it.batch)) { await call('/ingest', 'POST', { client: clientId, ...p }); await PID.yieldNow(); }
       await PID.db.del('outbox', [it.k]);
       st.outbox--;
     }
@@ -124,7 +142,7 @@
       if (Date.now() - lastCounts > 60000) { lastCounts = Date.now(); st.counts = (await call('/health')).counts; }
     } catch (e) { fail(e); st.uploading = null; } finally { busy = false; }
   }
-  setInterval(tick, 15000);
+  PID.every(15000, tick);
   setTimeout(tick, 1500);
   setTimeout(tick, 7500); // right after the game's hello + 6 s, to take a free lease at once
 
