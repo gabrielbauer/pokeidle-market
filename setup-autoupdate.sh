@@ -5,7 +5,7 @@
 #
 # - makes ~/.local/share/pokeidle-market/extension a git clone of the repo (same folder the profiles
 #   already "Load unpacked" from, so nothing changes in Vivaldi)
-# - installs a systemd user timer: every 10 min `git pull --ff-only`; if the server script changed it is
+# - installs a systemd user timer: every 10 min fetch + reset to origin/main; if the server script changed it is
 #   copied and the service restarted. Profiles then reload themselves within ~1 min (version bump).
 # - data is never touched: ~/.local/share/pokeidle-market/market.db is outside the clone.
 #
@@ -21,7 +21,7 @@ if [[ -d "$EXT/.git" ]]; then
   git -C "$EXT" remote set-url origin "$REPO"
 else
   [[ -d "$EXT" ]] && mv "$EXT" "$EXT.before-git.$(date +%s)"
-  git clone --depth 20 "$REPO" "$EXT"
+  git clone --depth 20 --branch main "$REPO" "$EXT"
 fi
 
 # 2) the updater
@@ -30,8 +30,12 @@ cat > "$APP/pull-update.sh" <<'EOF'
 set -euo pipefail
 APP="$HOME/.local/share/pokeidle-market"
 EXT="$APP/extension"
+BRANCH=main
 before=$(git -C "$EXT" rev-parse HEAD)
-git -C "$EXT" pull --ff-only --quiet
+# the folder only mirrors the repo: fetch the branch and move to it (no merge, no pull quirks)
+git -C "$EXT" fetch --quiet --depth 20 origin "$BRANCH"
+git -C "$EXT" checkout --quiet -B "$BRANCH" FETCH_HEAD
+git -C "$EXT" reset --quiet --hard FETCH_HEAD
 after=$(git -C "$EXT" rev-parse HEAD)
 if [[ "$before" != "$after" ]]; then
   echo "updated $before -> $after ($(python3 -c "import json;print(json.load(open('$EXT/manifest.json'))['version'])"))"
