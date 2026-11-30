@@ -159,12 +159,15 @@ const MOCK = `
   // fake Itens list (same markup as the game's cmi-linha rows)
   const chips = await page.evaluate(async () => {
     const box = document.createElement('div');
-    box.innerHTML = [70011, 40530].map((id) => `<button class="cmi-linha" data-item="${id}"><span class="cmi-nome"><b>item ${id}</b></span><span class="cmi-precos"></span></button>`).join('');
+    box.style.cssText = 'position:fixed;left:20px;top:20px;width:520px;z-index:99999;background:#2a1820;padding:10px';
+    box.innerHTML = [[70011, 'Key Fragment', '842.404.980', 181], [40530, 'AoE TM Disk Piece', '30.000.000', 6]].map(([id, n, g, o]) => `<button class="cmi-linha" data-item="${id}"><span class="cmi-ico"></span><span class="cmi-nome"><b>${n}</b><i>164 listing(s)</i></span><span class="cmi-precos"><span class="cmi-de"><i>From:</i>${g}</span><span class="cmi-de"><i>From:</i>${o}</span></span></button>`).join('');
     document.body.appendChild(box);
     await new Promise((r) => setTimeout(r, 400));
     return [...box.querySelectorAll('.pid-swap')].map((c) => c.textContent + ' | ' + c.title.slice(0, 110));
   });
   console.log('item chips:', chips);
+  await page.evaluate(() => { const u = JSON.parse(localStorage.getItem('pid.ui')); u.open = false; localStorage.setItem('pid.ui', JSON.stringify(u)); globalThis[Symbol.for('pid')].panel && document.getElementById('pid-panel-host')?.remove(); });
+  await page.screenshot({ path: path.join(OUT, 'itens.png'), clip: { x: 0, y: 0, width: 620, height: 420 } });
   // persist db for the ficha page (same origin), then check cards got badges
   await page.waitForTimeout(600);
   const badges = await page.evaluate(() => [...document.querySelectorAll('.cm-card .pid-badge')].map((b) => b.textContent));

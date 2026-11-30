@@ -39,10 +39,28 @@
   .pid-badge small{display:block;font-weight:600;font-size:11px;opacity:.95}
   .pid-badge img{width:13px!important;height:13px!important}
   .cm-card.pid-deal{outline:3px solid #3fbf5f;outline-offset:-3px;box-shadow:0 0 14px #3fbf5f66}
-  .pid-swap{display:block;margin-top:3px;padding:1px 6px;border-radius:6px;font-weight:800;font-size:11px;text-align:right;background:#2a1820;border:1px solid #6b4350;white-space:nowrap}
-  .pid-swap.best{background:linear-gradient(#2f9e4b,#1f6f34);border-color:#7cf09a;color:#fff}
-  .pid-swap.ok{border-color:#c79a2b}
-  .pid-swap img{width:12px!important;height:12px!important;vertical-align:-2px}
+  .pid-swap{display:flex;align-items:center;justify-content:flex-end;gap:6px;margin-top:5px;padding:3px 8px;border-radius:8px;font-weight:800;font-size:12px;line-height:1.2;white-space:nowrap;color:#fff;background:#3b2230;border:2px solid #6b4350}
+  .pid-swap b{font-size:14px;font-weight:900}
+  .pid-swap .rk{padding:0 6px;border-radius:5px;background:#00000055;font-size:11px}
+  .pid-swap .vs{padding:0 6px;border-radius:5px;font-size:11px}
+  .pid-swap.good{background:linear-gradient(#2f9e4b,#1f6f34);border-color:#7cf09a}
+  .pid-swap.mid{border-color:#c79a2b}.pid-swap.mid .vs{background:#7a5a12}
+  .pid-swap.bad .vs{background:#8a2a2a}.pid-swap.good .vs{background:#00000040}
+  .pid-swap img{width:15px!important;height:15px!important;vertical-align:-3px;margin:0 1px}
+  .pid-swapcard{margin:0 0 10px;padding:12px 14px;border-radius:12px;border:2px solid #a77be8;background:linear-gradient(#3d2547,#2a1830);color:#f3e3d3;font-size:13px}
+  .pid-swapcard h4{margin:0 0 4px;font-size:14px;font-weight:900;letter-spacing:1px;text-transform:uppercase;color:#f6e7d7}
+  .pid-swapcard .sub{opacity:.8;font-size:12px;margin-bottom:8px}
+  .pid-swapcard table{width:100%;border-collapse:collapse}
+  .pid-swapcard th{font-size:10px;text-transform:uppercase;letter-spacing:.6px;opacity:.75;text-align:right;padding:3px 6px;font-weight:800}
+  .pid-swapcard td{text-align:right;padding:5px 5px;border-top:1px solid #ffffff14;white-space:nowrap}
+  .pid-swapcard td:first-child{white-space:normal}
+  .pid-swapcard th:first-child,.pid-swapcard td:first-child{text-align:left}
+  .pid-swapcard td.big{font-size:16px;font-weight:900;color:#fff}
+  .pid-swapcard .g{color:#5fe07d;font-weight:800}.pid-swapcard .y{color:#f2c14e;font-weight:800}.pid-swapcard .r{color:#ff7b72;font-weight:800}
+  .pid-swapcard img{width:15px!important;height:15px!important;vertical-align:-3px}
+  .pid-swapcard .plan{font-size:11px;font-weight:600;opacity:.75;margin-top:1px}
+  .pid-swapcard td{vertical-align:middle}
+  .pid-swapcard .foot{margin-top:6px;font-size:11px;opacity:.65}
   .cmi-linha.pid-best{box-shadow:inset 0 0 0 2px #3fbf5f}
   .pid-sug{margin:8px 0;padding:8px 10px;border-radius:10px;border:2px solid #a77be8;background:#2a1830}
   .pid-sug .t{font-weight:800;font-size:12px;letter-spacing:.6px;text-transform:uppercase;opacity:.85;margin-bottom:6px}
@@ -259,13 +277,32 @@
   }
 
   // ---------------------------------------------------------------- Itens list: coins -> gems per row
-  let swapCache = { v: -1, map: null };
+  let swapCache = { v: -1, map: null, list: [] };
+  const vsTxt = (x) => (Math.abs(x) < 0.02 ? 'igual à média' : x < 0 ? `${Math.round(-x * 100)}% melhor` : `${Math.round(x * 100)}% pior`);
+  const vsCls = (x) => (x <= -0.03 ? 'good' : x <= 0.1 ? 'mid' : 'bad');
   function updateItemRows() {
     const rows = document.querySelectorAll('.cmi-linha[data-item]');
     if (!rows.length) return;
     if (swapCache.v !== PID.version) {
-      const { options } = PID.val.swapOptions(null);
-      swapCache = { v: PID.version, map: new Map(options.map((o, i) => [o.itemId, { ...o, rank: i }])) };
+      const bal = PID.balance();
+      const { options, rate } = PID.val.swapOptions(bal?.gold ?? null);
+      swapCache = { v: PID.version, rate, bal, list: options, map: new Map(options.map((o, i) => [o.itemId, { ...o, rank: i + 1 }])) };
+    }
+    // ranking card above the list
+    const list = rows[0].parentElement;
+    let card = list.querySelector(':scope > .pid-swapcard');
+    if (!card) { card = document.createElement('div'); card.className = 'pid-swapcard'; list.insertBefore(card, list.firstChild); }
+    if (card.dataset.v !== String(swapCache.v)) {
+      card.dataset.v = String(swapCache.v);
+      const { rate, bal } = swapCache, top = swapCache.list.slice(0, 3);
+      card.innerHTML = `<h4>💱 Trocar coins por gemas</h4>
+        <div class="sub">Compre o item em coins, anuncie em gemas (1 abaixo do menor anúncio, nunca acima do que vende), receba menos ${PID.settings.gemFeePct}% de taxa.
+          Média do mercado: <b>${money(rate, 'gold', 15)}</b> por ${ico('orb', 15)}${bal ? ` · sua carteira ${money(bal.gold, 'gold', 15)}` : ''}</div>
+        ${top.length ? `<table><thead><tr><th>Melhores agora</th><th>Compra</th><th>Recebe</th><th>Coins / gema</th><th>vs média</th></tr></thead><tbody>
+        ${top.map((o, i) => `<tr><td><b>${i + 1}. ${esc(o.name)}</b><div class="plan">${o.units ? `com sua carteira: ${o.units}× → ${money(o.gems, 'orb', 13)}` : 'fora do orçamento'}</div></td>
+          <td>${money(o.buy, 'gold', 15)}</td><td title="vende a ${o.sell}, menos a taxa">${money(o.net, 'orb', 15)}</td>
+          <td class="big">${money(o.coinsPerGem, 'gold', 15)}</td><td class="${o.vsRate <= -0.03 ? 'g' : o.vsRate <= 0.1 ? 'y' : 'r'}">${vsTxt(o.vsRate)}</td></tr>`).join('')}</tbody></table>` : '<div class="sub">Sem dados de itens ainda: aparece depois do primeiro scan.</div>'}
+        <div class="foot">Plano limitado a ~1 dia de vendas em gemas de cada item, para os anúncios venderem. Preços mudam: confira antes de comprar.</div>`;
     }
     for (const row of rows) {
       const id = Number(row.dataset.item);
@@ -276,11 +313,11 @@
       let chip = row.querySelector('.pid-swap');
       if (!o) { chip?.remove(); row.classList.remove('pid-best'); continue; }
       if (!chip) { chip = document.createElement('span'); chip.className = 'pid-swap'; (row.querySelector('.cmi-precos') || row).appendChild(chip); }
-      const best = o.rank < 3 && o.vsRate < 0;
-      chip.className = 'pid-swap ' + (best ? 'best' : o.vsRate < 0 ? 'ok' : '');
-      chip.innerHTML = `${best ? '⭐ ' : ''}${money(o.coinsPerGem, 'gold', 12)}/${ico('orb', 12)}`;
-      chip.title = `Trocar coins por gemas: compre a ${U.short(o.buy)} coins, venda a ${o.sell} gemas (recebe ${o.net} após a taxa) = ${U.short(o.coinsPerGem)} coins por gema, ${o.vsRate <= 0 ? Math.round(-o.vsRate * 100) + '% melhor' : Math.round(o.vsRate * 100) + '% pior'} que a média do mercado. ${o.gemSold7d ?? '?'} vendidos em gemas em 7 dias.`;
-      row.classList.toggle('pid-best', best);
+      const cls = vsCls(o.vsRate);
+      chip.className = 'pid-swap ' + cls;
+      chip.innerHTML = `<span class="rk">#${o.rank}</span><b>${money(o.coinsPerGem, 'gold', 15)}</b>= 1${ico('orb', 15)}<span class="vs">${vsTxt(o.vsRate)}</span>`;
+      chip.title = `Compre a ${U.short(o.buy)} coins, venda a ${o.sell} gemas, receba ${o.net} após a taxa: ${U.short(o.coinsPerGem)} coins por gema (${vsTxt(o.vsRate)} que a média do mercado). ${o.gemSold7d ?? '?'} vendidos em gemas em 7 dias.`;
+      row.classList.toggle('pid-best', o.rank <= 3 && cls === 'good');
     }
   }
 
@@ -288,7 +325,7 @@
   let pending = false;
   const run = () => { pending = false; for (const fn of [updateFicha, updateListingDialog, updateCards, updateItemRows]) try { fn(); } catch (e) { console.warn('[pid]', e); } };
   const schedule = () => { if (pending) return; pending = true; requestAnimationFrame(run); };
-  const OURS = '.pidv, .pid-badge, .pid-sug, .pid-chip-host, .pid-swap';
+  const OURS = '.pidv, .pid-badge, .pid-sug, .pid-chip-host, .pid-swap, .pid-swapcard';
   const ours = (n) => n.nodeType === 1 && (n.matches?.(OURS) || n.closest?.(OURS));
   function start() {
     const st = document.createElement('style');

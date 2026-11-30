@@ -279,6 +279,8 @@
     const ids = new Set([...S.open.values()].filter((r) => r.kind === 'item' && r.moeda === 'gold').map((r) => r.f.itemId));
     const out = [];
     for (const id of ids) {
+      const rs = S.resumo[String(id)];
+      if (rs && !(U.num(rs.minGold) > 0)) continue; // the game's summary says: no coin listing right now
       const g = itemValue(id, 'gold'), o = itemValue(id, 'orb');
       const gemRef = o.recentAvg ?? o.fair; // what it actually sells for in gems
       if (!(gemRef > 0)) continue;
