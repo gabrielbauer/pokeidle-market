@@ -28,6 +28,8 @@ async function afterUpdate() {
   const { reloadTabsAfterUpdate: u } = await chrome.storage.local.get('reloadTabsAfterUpdate');
   if (!u) return;
   await chrome.storage.local.remove('reloadTabsAfterUpdate');
+  // let the new version finish registering its content scripts first, or the tab gets the old ones
+  await new Promise((r) => setTimeout(r, 4000));
   const tabs = await chrome.tabs.query({ url: 'https://pokeidle.io/*' });
   for (const t of tabs) chrome.tabs.reload(t.id);
 }

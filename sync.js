@@ -36,7 +36,21 @@
     });
   }
   const ok = () => { st.connected = true; st.lastOk = Date.now(); st.lastError = null; };
-  const fail = (e) => { if (st.connected) PID.bump(); st.connected = false; st.lastError = e.message; };
+  const fail = (e) => {
+    if (st.connected) PID.bump();
+    st.connected = false; st.lastError = e.message;
+    // The extension was reloaded (update) but this page still has the old bridge: reload the page once.
+    if (/sendMessage|context invalidated|runtime/i.test(e.message)) {
+      let last = 0;
+      try { last = Number(sessionStorage.getItem('pid.orphanReload')) || 0; } catch { /* ignore */ }
+      if (Date.now() - last > 10 * 60000) {
+        try { sessionStorage.setItem('pid.orphanReload', String(Date.now())); } catch { /* ignore */ }
+        st.lastError = 'extension was updated: reloading the page';
+        PID.bump();
+        setTimeout(() => location.reload(), 1500);
+      }
+    }
+  };
 
   // ---------- push
   const empty = (b) => !['listings', 'events', 'medias', 'items', 'auctions'].some((k) => b[k]?.length);
@@ -120,6 +134,7 @@
     mayScan() {
       if (!PID.settings.useServer) return true;
       if (st.connected) return !!st.lease.granted;
+      if (/sendMessage|context invalidated|runtime/i.test(st.lastError || '')) return false; // stale page, not a server outage
       return PID.settings.scanWhenServerDown;
     },
     async resetAndReupload() { lsSet('pid.uploaded:' + PID.settings.serverUrl, false); st.seq = 0; lsSet('pid.seq', 0); await tick(); },

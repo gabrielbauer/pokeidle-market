@@ -112,8 +112,11 @@
           <p class="dim" style="padding:8px 12px">Buy the item with coins (cheapest asks), list it for gems one gem under the cheapest gem ask (never above the price it really sells for), receive it minus the fee. Plans are capped at about one day of gem sales so your listings actually sell. Prices move: check the item before buying.</p></div>
       </div>
 
-      <div class="pane" id="p-sales"><div class="bar"><span class="dim" id="salesInfo"></span><button id="evcsv">Events CSV</button></div>
-        <div class="tw"><table><thead><tr><th class="l">When</th><th class="l">Event</th><th class="l">What</th><th>Nota</th><th>Lv</th><th>Price</th><th class="l">Seller</th><th>Listed for</th></tr></thead>
+      <div class="pane" id="p-sales"><div class="bar">
+        <label>Show <select id="evFilter"><option value="sale">real sales (price table)</option><option value="inferred">inferred (gone / partial)</option><option value="">everything</option></select></label>
+        <label>Name <input class="wide" type="text" id="evSearch"></label>
+        <span class="dim" id="salesInfo"></span><button id="evcsv">Events CSV</button></div>
+        <div class="tw"><table><thead><tr><th class="l">When</th><th class="l">Event</th><th class="l">What</th><th>Nota</th><th>Lv</th><th>Price</th><th class="l">Seller → buyer</th><th>Listed for</th></tr></thead>
         <tbody id="salesRows"></tbody></table></div></div>
 
       <div class="pane" id="p-debug"><div class="pad">
@@ -357,9 +360,19 @@
 
     // ---------- sales log
     const EV = { sale: 'sold (real)', gone: 'sold?', partial: 'partial sale', expired: 'expired', cancelled: 'cancelled', relist: 'relisted', reappeared: 'reappeared', edit: 'price edit' };
+    $('evFilter').addEventListener('change', () => renderSales());
+    $('evSearch').addEventListener('input', () => renderSales());
     function renderSales() {
       if (!UI.open || UI.tab !== 'sales') return;
-      const evs = S.events.slice(-300).reverse();
+      const fl = $('evFilter').value, q = $('evSearch').value.trim().toLowerCase();
+      const evs = [];
+      for (let i = S.events.length - 1; i >= 0 && evs.length < 400; i--) {
+        const e = S.events[i];
+        if (fl === 'sale' && e.type !== 'sale') continue;
+        if (fl === 'inferred' && e.type !== 'gone' && e.type !== 'partial') continue;
+        if (q && !String(e.f?.nome ?? S.items.get(e.f?.itemId)?.nome ?? '').toLowerCase().includes(q)) continue;
+        evs.push(e);
+      }
       const c = {}; for (const e of S.events) c[e.type] = (c[e.type] || 0) + 1;
       $('salesInfo').textContent = `last 30 days in memory: ${Object.entries(c).map(([k, n]) => `${EV[k] || k} ${n}`).join(' · ') || 'nothing yet'} · stored: ${S.stats.storedEvents} events, ${S.stats.storedListings} listings`;
       $('salesRows').innerHTML = evs.map((e) => `<tr>
@@ -368,7 +381,7 @@
         <td class="l">${esc(e.f?.nome ?? (S.items.get(e.f?.itemId)?.nome || '#' + e.f?.itemId))}${e.f?.shiny ? ' ✨' : ''}</td>
         <td>${e.f?.nota ?? '–'}</td><td class="dim">${e.f?.lv ?? '–'}</td>
         <td>${e.type === 'edit' ? U.short(e.old) + ' → ' + U.money(e.price, e.moeda) : U.money(e.price, e.moeda) + (e.qty > 1 ? ' ×' + e.qty : '')}</td>
-        <td class="l dim">${esc(e.seller ?? '')}</td><td class="dim">${e.listedMs ? (e.listedMs / 3600000).toFixed(1) + ' h' : '–'}</td></tr>`).join('');
+        <td class="l dim">${esc(e.seller ?? '')}${e.buyer ? ' → ' + esc(e.buyer) : ''}</td><td class="dim">${e.listedMs ? (e.listedMs / 3600000).toFixed(1) + ' h' : '–'}</td></tr>`).join('');
     }
 
     // ---------- debug
