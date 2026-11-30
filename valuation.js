@@ -11,7 +11,10 @@
   const U = PID.util;
   const S = PID.state;
   const DAY = 86400000;
-  const SALE_TYPES = new Set(['sale', 'gone', 'partial']); // 'sale' = confirmed by the game's price table
+  // 'sale' = confirmed by the game's price table. Inferred sales ('gone' / 'partial') were checked against it:
+// only ~55% of 'gone' were real sales, so they are used only when the price table is switched off.
+const SALE_TYPES_ALL = new Set(['sale', 'gone', 'partial']), SALE_TYPES_REAL = new Set(['sale']);
+const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES_ALL);
   const FALLBACK_RATE = 5.1e6;
 
   let cache = { v: -1, at: 0, idx: null };
@@ -38,7 +41,7 @@
     const since = Date.now() - st.salesWindowDays * DAY;
     const sales = new Map();
     for (const e of S.events) {
-      if (e.ts < since || !SALE_TYPES.has(e.type) || !(e.price > 0) || e.stack) continue;
+      if (e.ts < since || !saleTypes().has(e.type) || !(e.price > 0) || e.stack) continue;
       const g = groups.get(e.gk);
       if (g && (e.price < g.floor || e.price > g.cap)) continue; // mislabelled currency or troll price
       let a = sales.get(e.gk);
@@ -251,7 +254,8 @@
     const rs = S.resumo[String(itemId)] || m?.resumo || null;
     const open = [...S.open.values()].filter((r) => r.kind === 'item' && r.f.itemId === Number(itemId) && r.moeda === moeda).sort((a, b) => a.price - b.price);
     const since = Date.now() - PID.settings.salesWindowDays * DAY;
-    const sales = S.events.filter((e) => e.kind === 'item' && e.f.itemId === Number(itemId) && e.moeda === moeda && e.ts >= since && SALE_TYPES.has(e.type) && !e.stack);
+    const nm = String(S.items.get(Number(itemId))?.nome ?? '').toLowerCase();
+    const sales = S.events.filter((e) => e.kind === 'item' && (e.f.itemId === Number(itemId) || (e.f.itemId == null && nm && String(e.f.nome).toLowerCase() === nm)) && e.moeda === moeda && e.ts >= since && saleTypes().has(e.type) && !e.stack);
     const units = sales.reduce((a, e) => a + (e.qty || 1), 0);
     const real = sales.filter((e) => e.type === 'sale'), realUnits = real.reduce((a, e) => a + (e.qty || 1), 0);
     const last = real.slice(-20), lastUnits = last.reduce((a, e) => a + (e.qty || 1), 0);

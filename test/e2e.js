@@ -103,7 +103,8 @@ const MOCK = `
     // price table: 70 real Nidoking sales (coins) at ~16-19M, 40 item sales, plus deposits and an auction row to ignore
     DB.hist = [];
     for (let k = 0; k < 70; k++) DB.hist.push({ id: 500000 + k, em: now - k * 3600e3, tipo: 'pokemon', moeda: 'gold', qtd: 1, bruto: 16e6 + (k % 4) * 1e6, vendedor: 'v' + k, comprador: 'c' + k, pokemonId: 777000 + k, ficha: { speciesId: 2023, nome: 'Brave Nidoking', nota: 3.6 + (k % 5) * 0.03, level: 100, shiny: false, potencia: 3, quality: 1.5 } });
-    for (let k = 0; k < 40; k++) DB.hist.push({ id: 600000 + k, em: now - k * 1800e3, tipo: 'item', itemId: 70011, moeda: k % 2 ? 'orb' : 'gold', qtd: 1 + (k % 3), bruto: (k % 2 ? 175 : 800e6) * (1 + (k % 3)), vendedor: 'iv' + k, comprador: 'ic' + k, ficha: { nome: 'Key Fragment' } });
+    // real format: no itemId / qtd, ficha null, quantity and name only in descricao
+    for (let k = 0; k < 40; k++) DB.hist.push({ id: 600000 + k, em: now - k * 1800e3, tipo: 'item', descricao: `${1 + (k % 3)}× Key Fragment`, moeda: k % 2 ? 'orb' : 'gold', bruto: (k % 2 ? 175 : 800e6) * (1 + (k % 3)), vendedor: 'iv' + k, comprador: 'ic' + k, pokemonId: null, ficha: null });
     DB.hist.push({ id: 1, em: now, tipo: 'deposito', moeda: 'orb', bruto: 100 }, { id: 2, em: now, tipo: 'pokemon', moeda: 'orb', bruto: 9999, leilao: true, ficha: { speciesId: 2023, leilao: true } });
     DB.medias = { 70011: { gold: { media: 842640636, unidades: 1912 }, orb: { media: 179, unidades: 11562 } }, 40530: { gold: { media: 32e6, unidades: 300 }, orb: { media: 6, unidades: 900 } } };
 
@@ -147,7 +148,9 @@ const MOCK = `
     const realSales = PID.state.events.filter((e) => e.type === 'sale').length;
     const nkVal = PID.val.valueFor({ sp: 2023, shiny: false, nota: 3.66, lv: 100 }, 'gold');
     const swap = PID.val.swapOptions(5e9).options.map((o) => ({ name: o.name, buy: o.buy, sell: o.sell, net: o.net, cpg: Math.round(o.coinsPerGem), vsRate: Math.round(o.vsRate * 100), units: o.units, gems: o.gems }));
-    globalThis.__extra = { realSales, nkFair: nkVal.fair, nkBasis: nkVal.basis, nkConf: nkVal.conf, swap };
+    const kf = PID.val.itemValue(70011, 'orb');
+    const itemSales = PID.state.events.filter((e) => e.type === 'sale' && e.kind === 'item');
+    globalThis.__extra = { itemSales: itemSales.length, itemSaleSample: itemSales[0] && { itemId: itemSales[0].f.itemId, qty: itemSales[0].qty, price: itemSales[0].price }, keyFragOrb: { realUnits: kf.realUnits, realAvg: kf.realAvg }, realSales, nkFair: nkVal.fair, nkBasis: nkVal.basis, nkConf: nkVal.conf, swap };
     const swr = PID.state.open.get(globalThis.__swId);
     const switched = { moeda: swr?.moeda, gk: swr?.gk, price: swr?.price };
     const suspects = PID.val.deals().filter((d) => d.suspect).length;

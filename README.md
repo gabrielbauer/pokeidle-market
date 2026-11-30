@@ -99,7 +99,7 @@ lower quartile) and absurdly low ones (< 1/200 of the median) are ignored. Level
 - **Price curve** per group: `ln(price) = a + b·nota + c·ln(level/250)`. `b` and `c` are shared by every species
   of a currency (pooled regression, outliers trimmed, shown in Debug); `a` sits at the **20th percentile** of
   the group's listings, because cheap asks sell and expensive ones sit (setting "Curve quantile").
-- **Real sales** (price table) first: with ≥ 3 comparable ones their median is the base. **Inferred sales**: with ≥ 3 comparable sales (nota ±0.35, similar level, 14 days) their median replaces the curve.
+- **Real sales** (price table): with ≥ 3 comparable ones their median is the base. Inferred sales (listings that vanished) are no longer used for prices while the price table is on: checked against it, only ~55% of them were real sales. Item rows of the table carry only `"846× Water Stone"` (no itemId/qtd), so quantity and name are parsed and matched to the item by name. (Inferred, when the table is off: with ≥ 3 comparable sales (nota ±0.35, similar level, 14 days) their median replaces the curve.
 - **Fair = min(base, cheapest equal-or-better listing)**. Gems are whole numbers; a gem deal needs a ≥ 2-gem gap.
 - Deals above 60% are flagged "check" and hidden by default.
 - **Suggested listing price** = just under fair (−2% coins, −1 gem), never below the cheapest slightly-worse listing.

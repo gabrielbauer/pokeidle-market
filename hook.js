@@ -193,22 +193,32 @@
   // market.historicoGlobal: every completed sale of the market, with buyer, seller, price and the
   // Pokémon's level / shiny / nota / IV / potência / quality. Stored as confirmed 'sale' events.
   const hash = (str) => { let h = 2166136261; for (let i = 0; i < str.length; i++) h = Math.imul(h ^ str.charCodeAt(i), 16777619); return (h >>> 0).toString(36); };
+  const itemIdByName = (nome) => {
+    if (!nome) return null;
+    const n = String(nome).toLowerCase();
+    for (const i of S.items.values()) if (String(i.nome).toLowerCase() === n) return i.itemId;
+    for (const r of S.open.values()) if (r.kind === 'item' && String(r.f.nome).toLowerCase() === n) return r.f.itemId;
+    return null;
+  };
+  PID.itemIdByName = itemIdByName;
   function saleFromRow(l) {
     if (!l || l.leilao === true || l.contaBanida === true || l.ficha?.leilao === true) return null; // banned-account auctions
     const tipo = l.tipo;
     if (tipo !== 'pokemon' && tipo !== 'item') return null; // deposits, withdrawals, diamonds
     const moeda = l.moeda;
     if (moeda !== 'gold' && moeda !== 'orb') return null;
-    const qty = U.num(l.qtd) || 1, total = U.num(l.bruto ?? l.preco ?? l.valor);
+    // item rows have no itemId / qtd: only "846× Water Stone" in descricao (and ficha: null)
+    const dm = /^\s*(\d+)\s*[×x]\s*(.+)$/.exec(String(l.descricao ?? ''));
+    const qty = U.num(l.qtd) || (dm ? Number(dm[1]) : 1), total = U.num(l.bruto ?? l.preco ?? l.valor);
     if (!(total > 0)) return null;
     const ts = U.num(l.em) ?? Date.parse(l.em);
     const fi = l.ficha || {};
     const kind = tipo === 'item' ? 'item' : 'pokemon';
     const f = kind === 'item'
-      ? { itemId: U.num(l.itemId ?? fi.itemId), nome: fi.nome ?? l.descricao ?? null, rar: fi.casaRaridade ?? null }
+      ? (() => { const nome = fi.nome ?? (dm ? dm[2].trim() : l.descricao) ?? null; return { itemId: U.num(l.itemId ?? fi.itemId) ?? itemIdByName(nome), nome, rar: fi.casaRaridade ?? null }; })()
       : { sp: U.num(fi.speciesId ?? fi.especieId), nome: fi.nome ?? l.descricao ?? null, nota: U.num(fi.nota), lv: U.num(fi.level ?? fi.nivel), pot: U.num(fi.potencia), q: U.num(fi.quality ?? fi.qualidade), shiny: fi.shiny === true, mega: (U.num(fi.speciesId) ?? 0) >= 3000, ivt: U.num(fi.ivTotal), pid: U.num(l.pokemonId ?? fi.id) };
     if (kind === 'pokemon' && f.sp == null) return null;
-    if (kind === 'item' && f.itemId == null) return null;
+    if (kind === 'item' && f.itemId == null && !f.nome) return null; // unknown names are kept and matched later
     const key = l.id != null ? String(l.id) : hash([ts, l.vendedor, l.comprador, total, l.pokemonId, l.itemId, qty].join('|'));
     return { uk: 'sale|' + key, ts, type: 'sale', id: l.id ?? null, kind, moeda, gk: groupKey(kind, moeda, f), price: total / qty, qty, f, seller: l.vendedor ?? null, buyer: l.comprador ?? null };
   }
@@ -468,12 +478,13 @@
       const head = await walk(tipo, 0, PID.settings.historyPagesIncremental, 2);
       if (head.aborted) return false;
       // 2) backfill older history a chunk per scan, from where the last one stopped
-      if (ls('pid.histDone.' + tipo) !== '1' && !head.end) {
-        const from = Math.max(head.p, Number(ls('pid.histPage.' + tipo)) || 0);
+      const k = tipo === 'item' ? '2.' + tipo : tipo; // v2: item sales were not parsed before 3.2.7
+      if (ls('pid.histDone.' + k) !== '1' && !head.end) {
+        const from = Math.max(head.p, Number(ls('pid.histPage.' + k)) || 0);
         const r = await walk(tipo, from, PID.settings.historyPagesBackfill, 0);
         if (r.aborted) return false;
-        ls('pid.histPage.' + tipo, r.p);
-        if (r.end) ls('pid.histDone.' + tipo, '1');
+        ls('pid.histPage.' + k, r.p);
+        if (r.end) ls('pid.histDone.' + k, '1');
       }
     }
     S.scan.lastHistoryNew = total;
