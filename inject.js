@@ -114,6 +114,7 @@
       <div class="pv-lbl">${ico(m, 14)} Valor justo · ${m === 'gold' ? 'Coins' : 'Gemas'}</div>
       <div class="pv-big">${head}</div>
       <div class="pv-sub">${sub}</div>
+      ${v.fair != null && v.range && v.range[0] != null ? `<div class="pv-sub">metade das vendas entre ${money(v.range[0], m, 12)} e ${money(v.range[1], m, 12)}</div>` : ''}
       ${fair != null && v.list != null ? `<div class="pv-list">Anunciar por ${money(v.list, m, 16)}<br><small>${receive(v.list, m)}</small></div>` : ''}
     </div>`;
   }

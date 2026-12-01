@@ -93,23 +93,27 @@ what it really sold for recently), minus the gem fee (setting, default 15%). Ran
 "vs market" compares with the market-wide rate. Plans use your wallet (read from the market header) or a typed
 budget, capped at ~1 day of gem sales. Shown in the panel tab and as a chip on each row of the game's Itens list.
 
-## Valuation (v2, fitted on real sales)
+## Valuation (v2.1, fitted on real sales)
 Group = currency + `speciesId` (variants and megas have their own ids) + shiny. Levels up to 250 count as equal.
 Base value, best evidence first:
-1. **Comparable real sales** (price table): median of ≥ 3 sales with nota ±0.35 and similar level, last 14 days.
-2. **Model fitted on real sales**: `ln(price) = A_species + b·nota + c·ln(level/250)` per currency and shiny;
-   `b`, `c` from within-species variation of real sales (trimmed); `A_species` = the species' median residual,
-   shrunk toward the market-wide one when it has few sales (common species all trade at ~25M coins / 4–5 gems).
-   Used when the species has ≥ 2 real sales.
-3. **Asks curve** (`a` at the 20th percentile of the group's asks, slopes pooled), then the p25 of similar asks.
+1. **Commodity tier** (nota < 3.7, level ≤ 250, not shiny): the **market-wide floor**, the median of commodity
+   real sales of the last 3 h in that currency, whatever the species (common species all trade at one price).
+2. **Adjusted comparable real sales** (≥ 3): same species/variant + shiny + currency, nota ±0.6, level within 2×;
+   each price moved to this Pokémon's nota/level with the measured slopes; recent sales weigh more (4 h half-life).
+3. **Model fitted on real sales**: `ln(price) = A_species + b·nota + c·ln(level/250)` per currency and shiny,
+   species intercept recency-weighted (6 h) and shrunk toward the market-wide one.
+4. **Asks curve**, then the p25 of similar asks.
 
-**Fair = min(base, cheapest equal-or-better listing).** Gems are whole numbers; a gem deal needs a ≥ 2-gem gap.
-Deals above 60% are flagged "check". Suggested listing price = just under fair. Missing currency → converted.
-Items: the game's 7-day average; Coins → Gems uses the last 20 real item sales.
+**Fair = min(base, cheapest equal-or-better listing).** A p25–p75 range is shown where available.
 
-Checked on 2.4k real sales (`test/pricing-real.js`, learn the first 70%, price the last 30%):
-comparable sales ×1.21 typical error (58% within 25%), model ×1.65 on the harder cases without comparables,
-about 11% below later sale prices (conservative). Inferred sales are not used for prices: only ~55% were real.
+Evidence (15.5 h, 3.8k real Pokémon sales; `test/pricing-online.js` prices each half hour from earlier sales only):
+- Prices drift within a day (commodity coins 20–25M at midday → 28–30M at night), so recency matters:
+  v2's 14-day medians were 14% low; v2.1 has no bias. Coverage 86% → 94%.
+- Typical error ×1.25 overall: coins commodity ×1.07 (78% within 25%), coins high-nota ×1.27, coins
+  level>250 ×1.40, gems commodity ×1.25 (integer prices), gems premium ×1.6–1.8, shiny ×1.7 (few sales, low confidence).
+- The p25–p75 range contains 49% of actual sales (calibrated).
+- Listings 3–16% above fair: ~54% sell within 12 h (most within 1 h); more than 49% above: ~5%.
+  Over half of all listings are in that last group.
 
 ## Listing dialog
 In "Novo anúncio" the suggested coin and gem prices appear under the price field; one click switches the

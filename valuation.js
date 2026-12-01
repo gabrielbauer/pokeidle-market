@@ -24,7 +24,7 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
   // recomputed: each group carries a cheap signature (count + hash of id/price/nota/level + settings).
   const groupCache = new Map(); // gk -> group
   const h32 = (x) => Math.imul((Math.round(x) % 2147483647) | 0, 2654435761) >>> 0;
-  const settingsKey = () => { const st = PID.settings; return [st.parkedFactor, st.fairQuantile, st.freeLevel, st.minComps, st.minSales, st.notaWindow, st.neighbours, st.salesWindowDays, st.maxDeal, st.scanHistory].join(','); };
+  const settingsKey = () => { const st = PID.settings; return [st.parkedFactor, st.fairQuantile, st.freeLevel, st.minComps, st.minSales, st.notaWindow, st.neighbours, st.salesWindowDays, st.maxDeal, st.scanHistory, st.salesHalfLifeH, st.modelHalfLifeH, st.commodityNota, st.floorHours].join(','); };
 
   // A generator so the same code runs either in one go (index(), for synchronous callers) or in
   // ~25 ms slices that yield to the page (indexAsync(), used by the background refresh).
@@ -70,7 +70,7 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
       if (tick()) { yield; t0 = performance.now(); }
     }
     for (const gk of groupCache.keys()) if (!groups.has(gk)) groupCache.delete(gk);
-    const since = Date.now() - st.salesWindowDays * DAY;
+    const since = clock() - st.salesWindowDays * DAY;
     const sales = new Map(), salesSig = new Map(), itemSales = [];
     yield; t0 = performance.now();
     for (const e of S.events) {
@@ -95,10 +95,27 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
       if (!a) itemSalesBy.set(k, (a = []));
       a.push(e);
     }
+    // market-wide commodity floor per currency: median of commodity real sales in the last few hours
+    const floorOf = (moeda) => {
+      const now = clock(), all = [];
+      for (const [gk, a] of sales) if (gk.startsWith(`p|${moeda}|`) && gk.endsWith('|0')) for (const e of a) if (e.type === 'sale' && isCommodity(e.f)) all.push(e);
+      for (const h of [st.floorHours, 12, 48]) {
+        const w = all.filter((e) => now - e.ts <= h * HOUR).map((e) => e.price);
+        if (w.length >= 10) {
+          const p = U.sorted(w), med = U.quantile(p, 0.5);
+          // rounded, so the value (and every cached commodity group) only moves when the floor moves
+          const r = moeda === 'orb' ? Math.max(1, Math.round(med)) : Math.round(med / 1e5) * 1e5;
+          return { value: r, n: w.length, hours: h, p25: U.quantile(p, 0.25), p75: U.quantile(p, 0.75) };
+        }
+      }
+      return null;
+    };
+    const floor = { gold: floorOf('gold'), orb: floorOf('orb') };
     const model = yield* fitModelGen(groups);
     yield;
     const salesModel = fitSalesModel(sales, model);
-    return { groups, sales, salesSig, itemsOpen, itemSales, itemSalesBy, itemMemo: new Map(), rate: rate(), model, salesModel, slopeKey: model.key };
+    salesModel.key += `|floor:${floor.gold?.value}:${floor.orb?.value}`;
+    return { groups, sales, salesSig, itemsOpen, itemSales, itemSalesBy, itemMemo: new Map(), rate: rate(), model, salesModel, floor, slopeKey: model.key };
   }
 
   // ---------------------------------------------------------------- price curve
@@ -179,6 +196,19 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
   // A_species is the species' median residual, shrunk toward the market-wide one when it has few sales
   // (most common species trade at the same floor: ~25M coins / 4-5 gems).
   const SHRINK_K = 5;
+  const HOUR = 3600000;
+  const clock = () => PID.val?._now ?? Date.now(); // tests can price 'as of' a past moment
+  // weighted quantile of [value, weight] pairs
+  const wq = (pairs, q) => {
+    const s = pairs.filter(([v, w]) => Number.isFinite(v) && w > 0).sort((a, b) => a[0] - b[0]);
+    const tot = s.reduce((a, [, w]) => a + w, 0);
+    let acc = 0;
+    for (const [v, w] of s) { acc += w; if (acc >= tot * q) return v; }
+    return s.length ? s[s.length - 1][0] : null;
+  };
+  const decay = (ts, now, halfH) => Math.pow(0.5, (now - ts) / (halfH * HOUR));
+  // v2.1 commodity tier: common Pokémon trade at one market-wide floor whatever the species
+  const isCommodity = (f) => f.nota != null && f.nota < PID.settings.commodityNota && (U.num(f.lv) ?? 100) <= PID.settings.freeLevel && !f.shiny;
   function fitSalesModel(sales, model) {
     const out = { fits: {}, A: new Map(), key: '' };
     const keyParts = [];
@@ -209,12 +239,15 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
       const all = [];
       for (const gk of gks) for (const e of sales.get(gk)) if (e.type === 'sale' && e.f.nota != null) all.push(resid(e));
       if (!all.length) continue;
-      const aM = U.median(all);
+      const now = clock(), H = PID.settings.modelHalfLifeH;
+      const wAll = [];
+      for (const gk of gks) for (const e of sales.get(gk)) if (e.type === 'sale' && e.f.nota != null) wAll.push([resid(e), decay(e.ts, now, H)]);
+      const aM = wq(wAll, 0.5);
       out.fits[moeda + shiny] = { ...fit, aM, n: all.length };
-      keyParts.push(`${moeda}${shiny}:${fit.b},${fit.c},${Math.round(aM * 100)}`);
+      keyParts.push(`${moeda}${shiny}:${fit.b},${fit.c},${Math.round(aM * 50)}`);
       for (const gk of gks) {
-        const r = sales.get(gk).filter((e) => e.type === 'sale' && e.f.nota != null).map(resid);
-        if (r.length) out.A.set(gk, { a: (r.length * U.median(r) + SHRINK_K * aM) / (r.length + SHRINK_K), n: r.length });
+        const r = sales.get(gk).filter((e) => e.type === 'sale' && e.f.nota != null).map((e) => [resid(e), decay(e.ts, now, H)]);
+        if (r.length) { const w = r.reduce((a, x) => a + x[1], 0); out.A.set(gk, { a: (w * wq(r, 0.5) + SHRINK_K * aM) / (w + SHRINK_K), n: r.length }); }
       }
     }
     out.key = keyParts.join('|');
@@ -326,20 +359,24 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
       const k = U.sorted(nb.slice(0, st.neighbours).map((x) => x[1]));
       out.near = { n: k.length, median: U.quantile(k, 0.5), p25: U.quantile(k, 0.25), p75: U.quantile(k, 0.75) };
     }
-    const fl = lvEff(f.lv);
-    const comparable = (idx.sales.get(gk) || []).filter((e) =>
-      (f.nota == null || e.f.nota == null || Math.abs(e.f.nota - f.nota) <= st.notaWindow) &&
-      (lvEff(e.f.lv) >= fl / 1.25 && lvEff(e.f.lv) <= fl * 1.25));
+    // Comparable sales (v2.1): same species/variant + shiny + currency, nota within +-0.6 and level within
+    // 2x; each price is moved to this Pokémon's nota and level with the measured slopes, and recent sales
+    // weigh more (half-life salesHalfLifeH). Checked on 3.8k real sales: removes the 17-27% undervaluation
+    // of high-nota / high-level Pokémon that plain comparables had.
+    const fit = idx.salesModel.fits[moeda + (f.shiny ? '1' : '0')] || idx.model.slope[moeda] || { b: 1.2, c: 0.8 };
+    const lnF = lnL(f.lv), now = clock();
+    const pool = (idx.sales.get(gk) || []).filter((e) =>
+      (f.nota == null || e.f.nota == null || Math.abs(e.f.nota - f.nota) <= 0.6) && Math.abs(lnL(e.f.lv) - lnF) <= Math.log(2));
     // real sales from the game's price table win; inferred ones only fill in when there are too few
-    const real = comparable.filter((e) => e.type === 'sale');
-    const sl = real.length >= st.minSales ? real : comparable;
+    const real = pool.filter((e) => e.type === 'sale');
+    const sl = real.length >= st.minSales ? real : pool;
     if (sl.length) {
-      const prices = U.sorted(sl.map((e) => e.price));
-      const now = Date.now();
-      const recent = sl.filter((e) => now - e.ts < 3 * DAY).map((e) => e.price), older = sl.filter((e) => now - e.ts >= 3 * DAY).map((e) => e.price);
+      const adj = sl.map((e) => [Math.exp(Math.log(e.price) + (f.nota != null && e.f.nota != null ? fit.b * (f.nota - e.f.nota) : 0) + fit.c * (lnF - lnL(e.f.lv))), decay(e.ts, now, st.salesHalfLifeH)]);
+      const raw = U.sorted(sl.map((e) => e.price));
+      const recent = sl.filter((e) => now - e.ts < 6 * HOUR).map((e) => e.price), older = sl.filter((e) => now - e.ts >= 6 * HOUR).map((e) => e.price);
       out.sales = {
-        n: sl.length, real: real.length, onlyReal: sl === real, median: U.quantile(prices, 0.5), min: prices[0], max: prices[prices.length - 1],
-        p25: U.quantile(prices, 0.25), p75: U.quantile(prices, 0.75),
+        n: sl.length, real: real.length, onlyReal: sl === real, median: wq(adj, 0.5), min: raw[0], max: raw[raw.length - 1],
+        p25: wq(adj, 0.25), p75: wq(adj, 0.75),
         trend: recent.length >= 2 && older.length >= 2 ? U.median(recent) / U.median(older) - 1 : null,
         last: sl.slice(-8).reverse(),
       };
@@ -349,9 +386,12 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
     // equal-or-better listing.
     out.curve = curve(idx, gk, moeda, f);
     out.model = salesPrediction(idx, gk, moeda, f);
+    const fl = idx.floor?.[moeda];
+    out.commodity = isCommodity(f) && !!fl;
     const cands = [];
-    if (out.sales && out.sales.n >= st.minSales) cands.push([out.sales.median, out.sales.onlyReal ? `mediana de ${out.sales.n} vendas reais` : `mediana de ${out.sales.n} vendas (inferidas)`]);
-    else if (out.model && out.model.n >= 2) cands.push([out.model.value, `modelo de vendas reais (${out.model.n} da espécie)`]);
+    if (out.commodity) { cands.push([fl.value, `piso do mercado (${fl.n} vendas comuns, ${fl.hours}h)`]); out.range = [fl.p25, fl.p75]; }
+    else if (out.sales && out.sales.n >= st.minSales) { cands.push([out.sales.median, out.sales.onlyReal ? `${out.sales.n} vendas reais comparáveis` : `${out.sales.n} vendas comparáveis (inferidas)`]); out.range = [out.sales.p25, out.sales.p75]; }
+    else if (out.model && out.model.n >= 1) cands.push([out.model.value, `modelo de vendas reais (${out.model.n} da espécie)`]);
     else if (out.curve != null) cands.push([out.curve, `curva da espécie (p${Math.round(st.fairQuantile * 100)})`]);
     else if (out.near) cands.push([out.near.p25, `p25 de ${out.near.n} similares`]);
     if (out.ask != null) cands.push([out.ask, 'mais barato igual ou melhor']);
@@ -365,8 +405,9 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
       out.list = Math.max(undercut(out.fair, moeda), floor);
     }
     const enoughAsks = out.groupN + 1 >= st.minComps;
-    if (out.sales?.onlyReal && out.sales.n >= st.minSales) { out.conf = out.sales.n >= 2 * st.minSales ? 'high' : 'ok'; return out; }
-    if (out.basis?.startsWith('modelo')) { out.conf = out.model.n >= 5 ? 'ok' : 'low'; return out; }
+    if (out.basis?.startsWith('piso')) { out.conf = fl.n >= 30 ? 'high' : 'ok'; return out; }
+    if (out.sales?.onlyReal && out.sales.n >= st.minSales && out.basis?.includes('comparáveis')) { out.conf = f.shiny ? 'low' : out.sales.n >= 2 * st.minSales ? 'high' : 'ok'; return out; }
+    if (out.basis?.startsWith('modelo')) { out.conf = f.shiny || out.model.n < 5 ? 'low' : 'ok'; return out; }
     out.conf = out.fair == null ? 'none'
       : (out.sales && out.sales.n >= 2 * st.minSales && enoughAsks) ? 'high'
         : (enoughAsks || (out.sales && out.sales.n >= st.minSales)) ? 'ok' : 'low';
@@ -393,7 +434,7 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
   function dealOf(idx, g, r, st) {
     const v = valueFor(r.f, r.moeda, r.id, idx);
     const parked = r.price > g.cap;
-    const usable = v.fair != null && (v.groupN + 1 >= st.minComps || (v.sales && v.sales.n >= st.minSales) || v.basis?.startsWith('modelo'));
+    const usable = v.fair != null && (v.groupN + 1 >= st.minComps || (v.sales && v.sales.n >= st.minSales) || v.basis?.startsWith('modelo') || v.commodity);
     let discount = usable ? 1 - r.price / v.fair : null;
     // gem prices are whole numbers: a 1-gem gap is noise
     if (discount != null && r.moeda === 'orb' && discount > 0 && v.fair - r.price < 2) discount = 0;
