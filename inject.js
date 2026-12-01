@@ -12,6 +12,30 @@
   const FEE_GOLD = 0.15;
 
   const CSS = `
+  .pid-why{position:fixed;z-index:2147483000;width:380px;box-sizing:border-box;max-height:86vh;display:flex;flex-direction:column;border-radius:12px;border:2px solid #a77be8;background:linear-gradient(#3d2547,#2a1820);color:#f3e3d3;box-shadow:0 0 0 2px #24121a,0 12px 32px #000c;font:13px/1.45 system-ui,"Segoe UI",sans-serif}
+  .pid-why.min{max-height:none;width:auto}
+  .pid-why .wh{display:flex;align-items:center;gap:8px;padding:9px 12px;border-bottom:2px solid #5c3540;cursor:default}
+  .pid-why .wh b{flex:1;font-size:13px;font-weight:900;letter-spacing:1px;text-transform:uppercase;color:#f6e7d7}
+  .pid-why .wh button{background:#2a1820;color:#f3e3d3;border:2px solid #6b4350;border-radius:7px;padding:2px 8px;cursor:pointer;font:700 12px inherit}
+  .pid-why .wh button.on{border-color:#a77be8;background:#3d2547}
+  .pid-why .wb{overflow:auto;padding:10px 12px 12px}
+  .pid-why.min .wb{display:none}
+  .pid-why h5{margin:12px 0 4px;font-size:11px;font-weight:900;letter-spacing:.8px;text-transform:uppercase;color:#d9c4ff}
+  .pid-why h5:first-child{margin-top:0}
+  .pid-why p{margin:3px 0}
+  .pid-why .big{font-size:22px;font-weight:900;color:#fff}
+  .pid-why .muted{opacity:.7}
+  .pid-why .ok{color:#5fe07d;font-weight:800}.pid-why .warn{color:#f2c14e;font-weight:800}.pid-why .bad{color:#ff7b72;font-weight:800}
+  .pid-why table{width:100%;border-collapse:collapse;font-size:12px;margin-top:4px}
+  .pid-why th{font-size:10px;text-transform:uppercase;letter-spacing:.5px;opacity:.7;text-align:right;padding:2px 4px;font-weight:800}
+  .pid-why td{text-align:right;padding:3px 4px;border-top:1px solid #ffffff14;white-space:nowrap}
+  .pid-why th:first-child,.pid-why td:first-child{text-align:left}
+  .pid-why .bar{display:inline-block;height:6px;border-radius:3px;background:#a77be8;vertical-align:middle}
+  .pid-why .step{display:flex;gap:8px;align-items:flex-start;margin:4px 0}
+  .pid-why .step i{flex:none;width:20px;height:20px;border-radius:50%;background:#5a3fa0;color:#fff;font:900 11px/20px inherit;text-align:center;font-style:normal}
+  .pid-why .step.used i{background:#2e7d3f}.pid-why .step.skip{opacity:.55}
+  .pid-why img{width:13px!important;height:13px!important;vertical-align:-2px}
+  .pid-why .box{margin:6px 0;padding:7px 9px;border-radius:8px;background:#00000030;border:1px solid #ffffff14}
   .pidv{font-family:inherit}
   .pidv .pv-tiles{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:8px 0 10px}
   .pidv .pv-tile{border-radius:10px;padding:10px 12px;background:linear-gradient(#3b2230,#2a1820);border:2px solid #6b4350;box-shadow:inset 0 1px 0 #ffffff14}
@@ -143,7 +167,7 @@
       ${row('Tendência (3d vs antes)', (v) => (v.sales?.trend != null ? `<span class="${v.sales.trend >= 0 ? 'good' : 'bad'}">${v.sales.trend >= 0 ? '▲ +' : '▼ '}${Math.round(v.sales.trend * 100)}%</span>` : '–'))}
       </tbody></table></details>
       <p class="note">Mesma espécie #${esc(f.sp)}${f.shiny ? ' (shiny)' : ''}; níveis até ${PID.settings.freeLevel} contam como iguais.
-        Justo = o menor entre vendas inferidas, o mais barato igual-ou-melhor e a mediana dos similares.
+        Justo = piso do mercado (comuns) ou vendas reais comparáveis, limitado ao anúncio igual ou melhor mais barato. Veja o 🧭 Raciocínio do valor ao lado.
         1 ${ico('orb', 12)} ≈ ${money(vb.rate.value, 'gold', 12)}${vb.rate.live ? '' : ' (padrão)'} · ${S.open.size} anúncios · último scan ${U.ago(S.scan.lastEnd)}.</p>`;
   }
 
@@ -158,8 +182,9 @@
   let lastKey = '';
   function updateFicha() {
     const modal = document.getElementById('ficha');
-    if (!modal || modal.classList.contains('hidden') || !modal.querySelector('.fi-corpo')) { lastKey = ''; return; }
+    if (!modal || modal.classList.contains('hidden') || !modal.querySelector('.fi-corpo')) { lastKey = ''; updateWhy(null); return; }
     const f = parseFicha(modal);
+    updateWhy(modal, f);
     PID.lastFicha = { ...f, at: Date.now() };
     const body = modal.querySelector('.fi-corpo');
     let card = body.querySelector(':scope > .pidv');
@@ -180,6 +205,128 @@
       chip.innerHTML = chipHtml(f);
     }
   }
+
+  // ---------------------------------------------------------------- "Raciocínio do valor" panel
+  // A popup beside the Pokémon's detail modal that walks through how its value was reached.
+  const WHY = Object.assign({ open: true, moeda: 'gold' }, (() => { try { return JSON.parse(localStorage.getItem('pid.why') || '{}'); } catch { return {}; } })());
+  const saveWhy = () => { try { localStorage.setItem('pid.why', JSON.stringify(WHY)); } catch { /* ignore */ } };
+  let whyEl = null, whyKey = '', whyF = null;
+  const agoPt = (t) => { const s = Math.round((Date.now() - t) / 1000); return s < 90 ? `há ${s} s` : s < 5400 ? `há ${Math.round(s / 60)} min` : s < 172800 ? `há ${Math.round(s / 3600)} h` : `há ${Math.round(s / 86400)} d`; };
+  const factor = (x) => `×${x.toFixed(2)}`;
+
+  function whyHtml(f, vb, m) {
+    const v = vb[m], o = vb[m === 'gold' ? 'orb' : 'gold'], w = v.why || {};
+    const M = (x, px = 13) => money(x, m, px);
+    const st = PID.settings;
+    const parts = [];
+    // 1. classification
+    const notaTxt = f.nota != null ? f.nota : '?';
+    if (v.commodity) {
+      parts.push(`<h5>1 · Classificação</h5><p><b>Pokémon comum.</b> Nota ${notaTxt} &lt; ${st.commodityNota}, nível ${f.lv ?? '?'} ≤ ${st.freeLevel} e não shiny.</p>
+        <p class="muted">Nas vendas reais, pokemon comuns são negociados a um <b>piso único do mercado</b>, qualquer que seja a espécie (≈ mesmo preço para todas). Por isso o valor vem do piso, não das vendas desta espécie.</p>`);
+    } else {
+      const why = f.shiny ? 'é shiny (mercado próprio)' : (U.num(f.lv) ?? 100) > st.freeLevel ? `nível ${f.lv} &gt; ${st.freeLevel}` : `nota ${notaTxt} ≥ ${st.commodityNota}`;
+      parts.push(`<h5>1 · Classificação</h5><p><b>Acima do piso comum</b>: ${why}. O valor vem das vendas reais da espécie (#${esc(f.sp)}${f.shiny ? ', shiny' : ''}) em ${m === 'gold' ? 'coins' : 'gemas'}.</p>
+        <p class="muted">Níveis até ${st.freeLevel} contam como iguais (é barato treinar até lá).</p>`);
+    }
+    // 2. evidence, in order: floor -> comparables -> model -> asks curve
+    const used = v.basis || '';
+    const step = (n, label, isUsed, body) => `<div class="step ${isUsed ? 'used' : 'skip'}"><i>${n}</i><div><b>${label}</b>${isUsed ? ' <span class="ok">← usado</span>' : ''}<div>${body}</div></div></div>`;
+    const ev = [];
+    if (v.commodity && w.floor) {
+      ev.push(step('a', 'Piso do mercado', true, `Mediana de <b>${w.floor.n}</b> vendas reais de pokemon comuns nas últimas <b>${w.floor.hours}h</b>: <b>${M(w.floor.value)}</b>. Metade foi vendida entre ${M(w.floor.p25)} e ${M(w.floor.p75)}.`));
+    } else {
+      const comps = (v.comps || []).slice().sort((a, b) => b.w - a.w);
+      if (comps.length) {
+        const b = w.fit?.b ?? 0, c = w.fit?.c ?? 0, wmax = comps[0].w || 1, tot = comps.reduce((a, x) => a + x.w, 0) || 1;
+        const rows = comps.slice(0, 10).map((x) => `<tr><td>${agoPt(x.ts)}</td><td>${x.nota ?? '–'}</td><td>${x.lv ?? '–'}</td><td>${M(x.price)}</td><td><b>${M(x.adj)}</b></td>
+          <td><span class="bar" style="width:${Math.max(3, Math.round(30 * x.w / wmax))}px"></span> ${Math.round(100 * x.w / tot)}%</td></tr>`).join('');
+        ev.push(step('a', `${comps.length} vendas reais comparáveis`, used.includes('comparáveis'),
+          `Mesma espécie, nota ±0,6 e nível até 2× deste. Cada preço é <b>ajustado</b> para a nota e o nível deste pokemon
+           (+0,1 de nota ≈ ${factor(Math.exp(b * 0.1))}; 2× de nível acima de ${st.freeLevel} ≈ ${factor(Math.exp(c * Math.log(2)))}),
+           e vendas recentes pesam mais (o peso cai pela metade a cada ${w.halfLife}h).
+           <table><thead><tr><th>Quando</th><th>Nota</th><th>Nível</th><th>Pago</th><th>Ajustado</th><th>Peso</th></tr></thead><tbody>${rows}</tbody></table>
+           ${comps.length > 10 ? `<p class="muted">+ ${comps.length - 10} vendas com peso menor.</p>` : ''}
+           <p>Mediana ponderada dos preços ajustados: <b>${M(v.sales?.median)}</b>${v.sales ? ` · metade entre ${M(v.sales.p25)} e ${M(v.sales.p75)}` : ''}.</p>
+           ${comps.length < w.minSales ? `<p class="warn">Menos de ${w.minSales} vendas: insuficiente sozinho.</p>` : ''}`));
+      } else {
+        ev.push(step('a', 'Vendas reais comparáveis', false, '<span class="muted">Nenhuma venda comparável desta espécie ainda.</span>'));
+      }
+      if (w.modelA && w.modelFit && v.model) {
+        const fit = w.modelFit;
+        ev.push(step('b', 'Modelo das vendas reais', used.startsWith('modelo'),
+          `Preço típico da espécie ajustado por nota e nível: base da espécie de <b>${w.modelA.n}</b> vendas (puxada para a média do mercado quando há poucas),
+           +0,1 de nota ≈ ${factor(Math.exp(fit.b * 0.1))}, 2× de nível ≈ ${factor(Math.exp(fit.c * Math.log(2)))} → <b>${M(v.model.value)}</b>.`));
+      }
+      if (v.curve != null && used.startsWith('curva')) ev.push(step('c', 'Curva dos anúncios', true, `Sem vendas suficientes: posição no quinto mais barato dos anúncios da espécie, ajustada por nota e nível → <b>${M(v.curve)}</b>.`));
+      if (v.near && used.startsWith('p25')) ev.push(step('c', 'Anúncios parecidos', true, `Quartil mais barato de ${v.near.n} anúncios parecidos → <b>${M(v.near.p25)}</b>.`));
+    }
+    parts.push(`<h5>2 · Evidência</h5>${ev.join('')}`);
+    // 3. cap
+    if (v.ask != null) {
+      parts.push(`<h5>3 · Teto: anúncio igual ou melhor</h5>` + (w.capped
+        ? `<p class="warn">Há um anúncio <b>igual ou melhor</b> (nota ≥ ${notaTxt}, nível ≥) por ${M(v.ask)} (#${esc(v.askId)}), abaixo da evidência (${M(w.cands?.find((c) => c.label !== 'mais barato igual ou melhor')?.value)}). Ninguém pagaria mais que isso: o valor fica limitado a ${M(v.ask)}.</p>`
+        : `<p>O anúncio igual ou melhor mais barato custa ${M(v.ask)} (#${esc(v.askId)}): acima da evidência, então não limita. <span class="muted">${v.nBetter} de ${v.groupN} anúncios da espécie são iguais ou melhores.</span></p>`));
+    } else parts.push(`<h5>3 · Teto: anúncio igual ou melhor</h5><p class="muted">Nenhum anúncio igual ou melhor à venda agora: nada limita o valor.</p>`);
+    // 4. result
+    const confTxt = { high: ['alta', 'ok', 'muitas vendas reais recentes'], ok: ['média', 'warn', 'poucas vendas, ou estimativa por modelo'], low: ['baixa', 'bad', f.shiny ? 'shiny tem poucas vendas e preços muito variados' : 'poucos dados desta espécie'], none: ['sem dados', 'bad', 'nenhuma venda nem anúncio comparável'] }[v.conf || 'none'];
+    const fairShown = v.fair ?? v.conv;
+    parts.push(`<h5>4 · Resultado</h5>
+      <div class="box"><span class="big">${fairShown != null ? (v.fair == null ? '≈ ' : '') + M(fairShown, 20) : '—'}</span>
+        ${v.range && v.range[0] != null && v.fair != null ? `<div>metade das vendas entre ${M(v.range[0])} e ${M(v.range[1])}</div>` : ''}
+        <div>confiança <span class="${confTxt[1]}">${confTxt[0]}</span> <span class="muted">(${confTxt[2]})</span></div>
+        ${v.fair == null && v.conv != null ? `<div class="muted">Sem dados nesta moeda: convertido de ${money(o.fair, m === 'gold' ? 'orb' : 'gold', 13)} na outra moeda, a ${U.short(vb.rate.value)} coins por gema.</div>` : ''}
+        ${m === 'orb' && v.fair != null ? '<div class="muted">Gemas são números inteiros: arredondado.</div>' : ''}</div>
+      ${v.list != null ? `<p><b>Para vender: anuncie por ${M(v.list)}</b> <span class="muted">(${m === 'gold' ? '2% abaixo do justo' : '1 gema abaixo do justo'}${v.similarFrom != null && v.list > undercut0(fairShown, m) ? ', sem ficar abaixo do anúncio um pouco pior mais barato' : ''})</span>.</p>
+        <p class="muted">Nas vendas observadas: anúncios até ~16% acima do justo venderam ~54% em 12h (a maioria na 1ª hora); mais de 49% acima, só ~5%.</p>` : ''}`);
+    const last = PID.state.scan.lastEnd;
+    parts.push(`<p class="muted" style="margin-top:10px">Dados: ${PID.state.events.filter((e) => e.type === 'sale').length} vendas reais (30 dias) · último scan ${last ? agoPt(last) : 'nunca'}.</p>`);
+    return parts.join('');
+  }
+  const undercut0 = (x, m) => (x == null ? null : PID.val.undercut(x, m));
+
+  function placeWhy(modal) {
+    const box = modal.querySelector('.modal-caixa') || modal;
+    const r = box.getBoundingClientRect(), gap = 10, edge = 8, bottom = 72; // keep clear of the $ button
+    const right = innerWidth - r.right - gap - edge, leftRoom = r.left - gap - edge;
+    let W = 380, left, top = Math.max(edge, r.top);
+    if (right >= 280) { W = Math.min(380, right); left = r.right + gap; }
+    else if (leftRoom >= 280) { W = Math.min(380, leftRoom); left = r.left - gap - W; }
+    else { W = Math.min(380, innerWidth - 2 * edge); left = innerWidth - W - edge; top = Math.max(edge, innerHeight * 0.35); } // no room: overlap the modal's lower right
+    whyEl.style.width = W + 'px'; whyEl.style.left = left + 'px'; whyEl.style.top = top + 'px';
+    whyEl.style.maxHeight = Math.max(180, innerHeight - top - bottom) + 'px';
+  }
+
+  function updateWhy(modal, f) {
+    if (!modal || !f || f.sp == null) { if (whyEl) whyEl.hidden = true; whyKey = ''; return; }
+    if (!whyEl) {
+      whyEl = document.createElement('div');
+      whyEl.className = 'pid-why';
+      document.body.appendChild(whyEl);
+      whyEl.addEventListener('click', (ev) => {
+        const b = ev.target.closest('button[data-a]');
+        if (!b) return;
+        if (b.dataset.a === 'toggle') WHY.open = !WHY.open;
+        else WHY.moeda = b.dataset.a;
+        saveWhy(); whyKey = ''; updateWhy(document.getElementById('ficha'), whyF);
+      });
+    }
+    whyF = f;
+    whyEl.hidden = false;
+    placeWhy(modal);
+    const key = JSON.stringify(f) + '|' + PID.viewVersion + '|' + WHY.open + WHY.moeda;
+    if (key === whyKey) return;
+    whyKey = key;
+    whyEl.classList.toggle('min', !WHY.open);
+    const head = `<div class="wh"><b>🧭 Raciocínio do valor</b>
+      ${WHY.open ? `<button data-a="gold" class="${WHY.moeda === 'gold' ? 'on' : ''}">${ico('gold', 13)} Coins</button><button data-a="orb" class="${WHY.moeda === 'orb' ? 'on' : ''}">${ico('orb', 13)} Gemas</button>` : ''}
+      <button data-a="toggle" title="${WHY.open ? 'recolher' : 'mostrar'}">${WHY.open ? '–' : 'mostrar'}</button></div>`;
+    if (!WHY.open) { whyEl.innerHTML = head; return; }
+    const listing = [...S.open.values()].find((r) => r.kind === 'pokemon' && f.pid != null && r.f.pid === f.pid);
+    const vb = PID.val.valueBoth(f, listing?.id, true);
+    whyEl.innerHTML = head + `<div class="wb">${whyHtml(f, vb, WHY.moeda)}</div>`;
+  }
+  addEventListener('resize', () => { const m = document.getElementById('ficha'); if (whyEl && !whyEl.hidden && m) placeWhy(m); });
 
   // ---------------------------------------------------------------- "Novo anúncio" helper
   // The dialog only shows name + level, so find the Pokémon: last opened ficha, else bag/team frames.
@@ -344,7 +491,7 @@
     const wait = Math.max(0, 400 - (performance.now() - lastRun));
     if (wait) { clearTimeout(throttle); throttle = setTimeout(() => requestAnimationFrame(run), wait); } else requestAnimationFrame(run);
   };
-  const OURS = '.pidv, .pid-badge, .pid-sug, .pid-chip-host, .pid-swap, .pid-swapcard';
+  const OURS = '.pidv, .pid-badge, .pid-sug, .pid-chip-host, .pid-swap, .pid-swapcard, .pid-why';
   const ours = (n) => n.nodeType === 1 && (n.matches?.(OURS) || n.closest?.(OURS));
   function start() {
     const st = document.createElement('style');

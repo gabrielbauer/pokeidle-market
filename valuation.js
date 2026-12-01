@@ -329,7 +329,9 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
   }
 
   // f: pokemon features {sp, shiny, nota, lv, pot, q, pid}; exclude: listing id to leave out.
-  function valueFor(f, moeda, exclude, idxArg) {
+  // explain: also record the reasoning (candidates, comparable sales with their adjustment and weight,
+  // floor, model parameters, cap) for the "Raciocínio do valor" panel. Off for the deals table.
+  function valueFor(f, moeda, exclude, idxArg, explain) {
     const st = PID.settings, idx = idxArg || current();
     const gk = PID.groupKey('pokemon', moeda, f);
     const g = idx.groups.get(gk);
@@ -372,6 +374,7 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
     const sl = real.length >= st.minSales ? real : pool;
     if (sl.length) {
       const adj = sl.map((e) => [Math.exp(Math.log(e.price) + (f.nota != null && e.f.nota != null ? fit.b * (f.nota - e.f.nota) : 0) + fit.c * (lnF - lnL(e.f.lv))), decay(e.ts, now, st.salesHalfLifeH)]);
+      if (explain) out.comps = sl.map((e, i) => ({ ts: e.ts, price: e.price, adj: adj[i][0], w: adj[i][1], nota: e.f.nota, lv: e.f.lv, seller: e.seller, buyer: e.buyer, real: e.type === 'sale' }));
       const raw = U.sorted(sl.map((e) => e.price));
       const recent = sl.filter((e) => now - e.ts < 6 * HOUR).map((e) => e.price), older = sl.filter((e) => now - e.ts >= 6 * HOUR).map((e) => e.price);
       out.sales = {
@@ -395,9 +398,15 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
     else if (out.curve != null) cands.push([out.curve, `curva da espécie (p${Math.round(st.fairQuantile * 100)})`]);
     else if (out.near) cands.push([out.near.p25, `p25 de ${out.near.n} similares`]);
     if (out.ask != null) cands.push([out.ask, 'mais barato igual ou melhor']);
+    if (explain) {
+      const A = idx.salesModel.A.get(gk), sfit = idx.salesModel.fits[moeda + (f.shiny ? '1' : '0')];
+      out.why = { cands: cands.map(([v, l]) => ({ value: v, label: l })), fit, floor: fl || null, modelA: A || null, modelFit: sfit || null,
+        lnL: lnF, nota: f.nota, commodityRule: { nota: st.commodityNota, level: st.freeLevel }, halfLife: st.salesHalfLifeH, minSales: st.minSales, rawFair: null };
+    }
     if (cands.length) {
       cands.sort((x, y) => x[0] - y[0]);
       [out.fair, out.basis] = cands[0];
+      if (explain) { out.why.rawFair = out.fair; out.why.capped = out.basis === 'mais barato igual ou melhor' && cands.length > 1; }
       if (moeda === 'orb') out.fair = Math.max(1, Math.round(out.fair)); // gems are whole numbers
     }
     if (out.fair != null) {
@@ -415,9 +424,9 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
   }
 
   // Both currencies, with a converted value where one is missing.
-  function valueBoth(f, exclude) {
+  function valueBoth(f, exclude, explain) {
     const r = current().rate;
-    const gold = valueFor(f, 'gold', exclude), orb = valueFor(f, 'orb', exclude);
+    const gold = valueFor(f, 'gold', exclude, undefined, explain), orb = valueFor(f, 'orb', exclude, undefined, explain);
     if (gold.fair == null && orb.fair != null) { gold.conv = orb.fair * r.value; gold.list = undercut(gold.conv, 'gold'); gold.listConv = true; }
     if (orb.fair == null && gold.fair != null) { orb.conv = Math.max(1, Math.round(gold.fair / r.value)); orb.list = undercut(orb.conv, 'orb'); orb.listConv = true; }
     return { gold, orb, rate: r };

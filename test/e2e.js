@@ -192,6 +192,20 @@ const MOCK = `
   console.log(JSON.stringify(ficha, null, 1));
   await page.evaluate(() => document.querySelector('#ficha .pidv')?.scrollIntoView({ block: 'center' }));
   await page.screenshot({ path: path.join(OUT, 'ficha.png') });
+  // "Raciocínio do valor" panel: commodity case, then a high-nota (comparables) case
+  await page.evaluate(() => document.querySelector('#ficha .fi-heroi')?.scrollIntoView({ block: 'start' }));
+  await page.waitForTimeout(900);
+  const why1 = await page.evaluate(() => document.querySelector('.pid-why')?.innerText.slice(0, 400));
+  console.log('why (commodity):', JSON.stringify(why1));
+  await page.screenshot({ path: path.join(OUT, 'why-commodity.png') });
+  await page.evaluate(() => { const n = document.querySelector('.fi-nota-num'); n.dataset.nota = '3.95'; n.textContent = '3,950'; });
+  await page.waitForTimeout(900);
+  const why2 = await page.evaluate(() => document.querySelector('.pid-why')?.innerText.slice(0, 600));
+  console.log('why (comparables):', JSON.stringify(why2));
+  await page.screenshot({ path: path.join(OUT, 'why-comps.png') });
+  await page.evaluate(() => document.querySelector('.pid-why button[data-a="orb"]').click());
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: path.join(OUT, 'why-gems.png') });
   // a "Novo anúncio" form as the game renders it (passoPreco)
   const sug = await page.evaluate(async () => {
     document.getElementById('ficha').classList.add('hidden');
