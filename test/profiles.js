@@ -72,9 +72,14 @@ const state = (page) => page.evaluate(() => {
   MARKET.gold.splice(0, 3);
   for (let k = 0; k < 2; k++) await scannerPage.evaluate(() => globalThis[Symbol.for('pid')].market.runScan());
   await scannerPage.evaluate(() => globalThis[Symbol.for('pid')].market.flush());
-  await otherPage.evaluate(() => globalThis[Symbol.for('pid')].sync.tick());
-  await sleep(1500);
-  const other = await otherPage.evaluate(() => { const S = globalThis[Symbol.for('pid')].state; return { open: S.open.size, gone: S.events.filter((e) => e.type === 'gone').length }; });
+  // the other profile pulls on its own 15 s sync loop: wait for it (a manual tick is skipped while one runs)
+  let other;
+  for (let i = 0; i < 20; i++) {
+    await otherPage.evaluate(() => globalThis[Symbol.for('pid')].sync.tick());
+    other = await otherPage.evaluate(() => { const S = globalThis[Symbol.for('pid')].state; return { open: S.open.size, gone: S.events.filter((e) => e.type === 'gone').length }; });
+    if (other.gone >= 3) break;
+    await sleep(1000);
+  }
   console.log('other profile after sync:', JSON.stringify(other));
   const health = await (await fetch('http://127.0.0.1:47321/health')).json();
   console.log('server:', JSON.stringify(health));

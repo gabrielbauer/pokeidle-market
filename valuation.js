@@ -32,7 +32,7 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
     const st = PID.settings, skey = settingsKey();
     let t0 = performance.now();
     const tick = () => performance.now() - t0 > 25;
-    const tmp = new Map(), itemsOpen = new Map();
+    const tmp = new Map(), itemsOpen = new Map(), byPid = new Map();
     let n = 0;
     for (const r of S.open.values()) {
       if ((++n & 2047) === 0 && tick()) { yield; t0 = performance.now(); }
@@ -41,6 +41,7 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
       if (!t) tmp.set(r.gk, (t = { all: [], h: 0 }));
       t.all.push(r);
       t.h = (t.h + h32(r.id) + 3 * h32(r.price) + 5 * h32((r.f.nota ?? 0) * 1000) + 7 * h32(r.f.lv ?? 0)) % 4294967296;
+      if (r.kind === 'pokemon' && r.f.pid != null) byPid.set(r.f.pid, r);
       if (r.kind === 'item') {
         let it = itemsOpen.get(r.f.itemId);
         if (!it) itemsOpen.set(r.f.itemId, (it = { gold: [], orb: [] }));
@@ -72,8 +73,10 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
     for (const gk of groupCache.keys()) if (!groups.has(gk)) groupCache.delete(gk);
     const since = clock() - st.salesWindowDays * DAY;
     const sales = new Map(), salesSig = new Map(), itemSales = [];
+    let realSales = 0;
     yield; t0 = performance.now();
     for (const e of S.events) {
+      if (e.type === 'sale' && e.ts >= clock() - 30 * DAY) realSales++;
       if (e.ts < since || !saleTypes().has(e.type) || !(e.price > 0) || e.stack) continue;
       if (e.kind === 'item') { itemSales.push(e); continue; }
       const g = groups.get(e.gk);
@@ -115,7 +118,7 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
     yield;
     const salesModel = fitSalesModel(sales, model);
     salesModel.key += `|floor:${floor.gold?.value}:${floor.orb?.value}`;
-    return { groups, sales, salesSig, itemsOpen, itemSales, itemSalesBy, itemMemo: new Map(), rate: rate(), model, salesModel, floor, slopeKey: model.key };
+    return { groups, sales, salesSig, itemsOpen, itemSales, itemSalesBy, itemMemo: new Map(), byPid, realSales, rate: rate(), model, salesModel, floor, slopeKey: model.key };
   }
 
   // ---------------------------------------------------------------- price curve
@@ -594,5 +597,5 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
     return { rate, fee, options: out.sort((a, b) => a.coinsPerGem - b.coinsPerGem) };
   }
 
-  PID.val = { dealsAsync, swapOptions, model: () => current().model, undercut, lvEff, index, rate: () => current().rate, valueFor, valueBoth, deals, dealById, itemValue, itemDeal, FALLBACK_RATE };
+  PID.val = { listingByPid: (pid) => current().byPid.get(pid) || null, realSaleCount: () => current().realSales, dealsAsync, swapOptions, model: () => current().model, undercut, lvEff, index, rate: () => current().rate, valueFor, valueBoth, deals, dealById, itemValue, itemDeal, FALLBACK_RATE };
 })();

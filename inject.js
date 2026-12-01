@@ -145,10 +145,10 @@
     </div>`;
   }
 
-  function renderCard(f) {
+  function renderCard(f, vb0, listing0) {
     if (f.sp == null) return `<h3 class="fi-cartao-tit"><span>💰 Valor de mercado</span></h3><p class="note">Não consegui ler a espécie deste pokemon.</p>`;
-    const listing = [...S.open.values()].find((r) => r.kind === 'pokemon' && f.pid != null && r.f.pid === f.pid);
-    const vb = PID.val.valueBoth(f, listing?.id);
+    const listing = listing0;
+    const vb = vb0;
     let listed = '';
     if (listing) {
       const d = PID.val.dealById(listing.id), disc = d?.discount;
@@ -173,40 +173,66 @@
         1 ${ico('orb', 12)} ≈ ${money(vb.rate.value, 'gold', 12)}${vb.rate.live ? '' : ' (padrão)'} · ${S.open.size} anúncios · último scan ${U.ago(S.scan.lastEnd)}.</p>`;
   }
 
-  function chipHtml(f) {
+  function chipHtml(f, vb0) {
     if (f.sp == null) return '';
-    const vb = PID.val.valueBoth(f);
+    const vb = vb0;
     const one = (v, m) => { const x = v.fair ?? v.conv; return x != null ? `<span class="v">${v.fair == null ? '≈' : ''}${money(x, m, 16)}</span>` : ''; };
     const inner = one(vb.gold, 'gold') + one(vb.orb, 'orb');
     return inner ? `<div class="pid-chip" title="Valor justo (extensão)">${inner}</div>` : '';
   }
 
   let lastKey = '';
+  // Is the detail modal really on screen? The game may hide it without a 'hidden' class (e.g. a style), and
+  // reading layout (getBoundingClientRect, getComputedStyle) on the game's heavy page forces a reflow, so
+  // an IntersectionObserver reports visibility and a ResizeObserver repositions the panel, both after the
+  // browser's own layout.
+  let watched = null, modalVisible = false, boxRect = null;
+  const io = new IntersectionObserver((es) => {
+    for (const e of es) { modalVisible = e.isIntersecting && e.boundingClientRect.width > 0; boxRect = e.boundingClientRect; }
+    if (!modalVisible) { if (whyEl) whyEl.hidden = true; } else { if (whyEl && !whyEl.hidden) placeWhy(); schedule(); }
+  });
+  // ResizeObserver callbacks run right after layout, so reading the rect there costs nothing extra
+  const ro = new ResizeObserver(() => { if (watched) boxRect = watched.getBoundingClientRect(); if (whyEl && !whyEl.hidden) placeWhy(); });
+  function watch(modal) {
+    const box = modal?.querySelector('.modal-caixa') || modal;
+    if (box === watched) return;
+    if (watched) { io.unobserve(watched); ro.unobserve(watched); }
+    watched = box; modalVisible = false;
+    if (box) { io.observe(box); ro.observe(box); }
+  }
+  const shown = (el) => !!el && el.isConnected && !el.classList.contains('hidden') && !el.hidden && modalVisible;
+  let lastF = '', lastRenderAt = 0;
   function updateFicha() {
     const modal = document.getElementById('ficha');
-    if (!modal || modal.classList.contains('hidden') || !modal.querySelector('.fi-corpo')) { lastKey = ''; updateWhy(null); return; }
+    watch(modal);
+    if (!shown(modal) || !modal.querySelector('.fi-corpo')) { lastKey = ''; lastF = ''; updateWhy(null); return; }
     const f = parseFicha(modal);
-    updateWhy(modal, f);
     PID.lastFicha = { ...f, at: Date.now() };
     const body = modal.querySelector('.fi-corpo');
     let card = body.querySelector(':scope > .pidv');
-    const key = JSON.stringify(f) + '|' + PID.viewVersion;
-    if (card && key === lastKey) return;
-    lastKey = key;
+    const fKey = JSON.stringify(f);
+    const changed = fKey !== lastF || !card || !lastKey;
+    // same Pokémon: redraw at most every 5 s (new sales trickle in constantly; the values barely move)
+    if (!changed && ('v' + PID.viewVersion === lastKey || Date.now() - lastRenderAt < 5000)) return;
+    lastF = fKey; lastKey = 'v' + PID.viewVersion; lastRenderAt = Date.now();
     if (!card) {
       card = document.createElement('section');
       card.className = 'fi-cartao pidv';
       const hero = body.querySelector(':scope > .fi-heroi');
       if (hero) hero.after(card); else body.prepend(card);
     }
-    card.innerHTML = renderCard(f);
+    // one valuation (with the reasoning) shared by the card, the chip and the panel
+    const listing = f.pid != null ? PID.val.listingByPid(f.pid) : null;
+    const vb = f.sp != null ? PID.val.valueBoth(f, listing?.id, !WHY.closed && WHY.open) : null;
+    card.innerHTML = renderCard(f, vb, listing);
     card.querySelector('.pid-why-open')?.addEventListener('click', () => { WHY.closed = false; WHY.open = true; saveWhy(); lastKey = ''; whyKey = ''; updateFicha(); });
     const placa = modal.querySelector('.fi-palco-placa');
     if (placa) {
       let chip = placa.querySelector('.pid-chip-host');
       if (!chip) { chip = document.createElement('div'); chip.className = 'pid-chip-host'; placa.appendChild(chip); }
-      chip.innerHTML = chipHtml(f);
+      chip.innerHTML = vb ? chipHtml(f, vb) : '';
     }
+    updateWhy(modal, f, vb);
   }
 
   // ---------------------------------------------------------------- "Raciocínio do valor" panel
@@ -284,14 +310,17 @@
       ${v.list != null ? `<p><b>Para vender: anuncie por ${M(v.list)}</b> <span class="muted">(${m === 'gold' ? '2% abaixo do justo' : '1 gema abaixo do justo'}${v.similarFrom != null && v.list > undercut0(fairShown, m) ? ', sem ficar abaixo do anúncio um pouco pior mais barato' : ''})</span>.</p>
         <p class="muted">Nas vendas observadas: anúncios até ~16% acima do justo venderam ~54% em 12h (a maioria na 1ª hora); mais de 49% acima, só ~5%.</p>` : ''}`);
     const last = PID.state.scan.lastEnd;
-    parts.push(`<p class="muted" style="margin-top:10px">Dados: ${PID.state.events.filter((e) => e.type === 'sale').length} vendas reais (30 dias) · último scan ${last ? agoPt(last) : 'nunca'}.</p>`);
+    parts.push(`<p class="muted" style="margin-top:10px">Dados: ${PID.val.realSaleCount()} vendas reais (30 dias) · último scan ${last ? agoPt(last) : 'nunca'}.</p>`);
     return parts.join('');
   }
   const undercut0 = (x, m) => (x == null ? null : PID.val.undercut(x, m));
 
-  function placeWhy(modal) {
-    const box = modal.querySelector('.modal-caixa') || modal;
-    const r = box.getBoundingClientRect(), gap = 10, edge = 8, bottom = 72; // keep clear of the $ button
+  // Positions the panel from the detail box's last known rect (reported by the observers after the
+  // browser's own layout): never reads layout itself, which would force a reflow of the game page.
+  function placeWhy() {
+    const r = boxRect;
+    if (!r || !whyEl) return;
+    const gap = 10, edge = 8, bottom = 72; // keep clear of the $ button
     const right = innerWidth - r.right - gap - edge, leftRoom = r.left - gap - edge;
     let W = 380, left, top = Math.max(edge, r.top);
     if (right >= 280) { W = Math.min(380, right); left = r.right + gap; }
@@ -301,7 +330,7 @@
     whyEl.style.maxHeight = Math.max(180, innerHeight - top - bottom) + 'px';
   }
 
-  function updateWhy(modal, f) {
+  function updateWhy(modal, f, vbShared) {
     if (!modal || !f || f.sp == null || WHY.closed) { if (whyEl) whyEl.hidden = true; whyKey = ''; return; }
     if (!whyEl) {
       whyEl = document.createElement('div');
@@ -313,13 +342,14 @@
         if (b.dataset.a === 'toggle') WHY.open = !WHY.open;
         else if (b.dataset.a === 'close') { WHY.closed = true; lastKey = ''; } // the card then shows the reopen button
         else WHY.moeda = b.dataset.a;
-        saveWhy(); whyKey = ''; updateFicha();
+        saveWhy(); whyKey = ''; lastKey = ''; updateFicha();
       });
     }
     whyF = f;
+    const wasHidden = whyEl.hidden;
     whyEl.hidden = false;
-    placeWhy(modal);
-    const key = JSON.stringify(f) + '|' + PID.viewVersion + '|' + WHY.open + WHY.moeda;
+    if (wasHidden || !whyEl.style.left) placeWhy(); // from the observers' rect; they keep it in place afterwards
+    const key = JSON.stringify(f) + '|' + lastRenderAt + '|' + WHY.open + WHY.moeda;
     if (key === whyKey) return;
     whyKey = key;
     whyEl.classList.toggle('min', !WHY.open);
@@ -328,11 +358,10 @@
       <button data-a="toggle" title="${WHY.open ? 'minimizar' : 'mostrar'}">${WHY.open ? '–' : 'mostrar'}</button>
       <button data-a="close" title="fechar (reabra pelo botão 🧭 no card Valor de mercado)">×</button></div>`;
     if (!WHY.open) { whyEl.innerHTML = head; return; }
-    const listing = [...S.open.values()].find((r) => r.kind === 'pokemon' && f.pid != null && r.f.pid === f.pid);
-    const vb = PID.val.valueBoth(f, listing?.id, true);
+    const vb = vbShared?.gold?.why ? vbShared : PID.val.valueBoth(f, f.pid != null ? PID.val.listingByPid(f.pid)?.id : undefined, true);
     whyEl.innerHTML = head + `<div class="wb">${whyHtml(f, vb, WHY.moeda)}</div>`;
   }
-  addEventListener('resize', () => { const m = document.getElementById('ficha'); if (whyEl && !whyEl.hidden && m) placeWhy(m); });
+  addEventListener('resize', () => { if (whyEl && !whyEl.hidden) requestAnimationFrame(() => { if (watched) boxRect = watched.getBoundingClientRect(); placeWhy(); }); });
 
   // ---------------------------------------------------------------- "Novo anúncio" helper
   // The dialog only shows name + level, so find the Pokémon: last opened ficha, else bag/team frames.
@@ -411,7 +440,8 @@
       // fair in both currencies (pokémon only)
       let both = '';
       if (d.r.kind === 'pokemon') {
-        const vb = PID.val.valueBoth(d.r.f, d.r.id);
+        if (d._both === undefined) d._both = PID.val.valueBoth(d.r.f, d.r.id); // cached on the deal: rebuilt only when its group changes
+        const vb = d._both;
         const x = (m) => { const v = vb[m].fair ?? vb[m].conv; return v != null ? money(v, m, 12) : '–'; };
         both = `<small>justo ${x('gold')} · ${x('orb')}</small>`;
       }
@@ -510,6 +540,6 @@
     PID.subscribe(schedule, { label: 'inject: ficha card, listing dialog, market badges, item chips', ui: true });
     schedule();
   }
-  PID.inject = { parseFicha, updateFicha, updateCards, updateListingDialog, identifyListingTarget };
+  PID.inject = { _dbg: () => ({ modalVisible, watched: !!watched, whyHidden: whyEl?.hidden, closed: WHY.closed, open: WHY.open, lastF: !!lastF }), parseFicha, updateFicha, updateCards, updateListingDialog, identifyListingTarget };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true }); else start();
 })();

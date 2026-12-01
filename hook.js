@@ -104,7 +104,7 @@
         if (kind === 'item' && qtd < r.qtd) addEvent('partial', r, { qty: r.qtd - qtd, price: r.price, left: qtd });
         if (price !== r.price || qtd !== r.qtd || compravelEm !== r.compravelEm || r.misses) S.dirty.add(r);
         Object.assign(r, { price, qtd, compravelEm, expiraEm, row, f, lastSeen: now, misses: 0 });
-        if (now - (r._saved || 0) > 30 * 60000) S.dirty.add(r);
+        if (now - (r._saved || 0) > 3 * 3600000) S.dirty.add(r); // refresh lastSeen in the cache now and then, not every scan
       } else {
         // Reappeared after being closed (page drift): undo the close.
         const closed = S.closedById.get(row.id);
@@ -540,7 +540,10 @@
   });
 
   // ------------------------------------------------------------------ persistence
-  const strip = (r) => { const { seen, _saved, ...o } = r; return o; };
+  // Saved / synced copy of a listing: without the raw game record (`row`, most of the size). Cloning it for
+  // IndexedDB and the server cost seconds of main thread; it is only shown in the panel's raw view, which
+  // reads the in-memory copy.
+  const strip = (r) => { const { seen, _saved, row, ...o } = r; return o; };
   let flushing = null;
   async function flush() {
     if (!S.loaded) return;
