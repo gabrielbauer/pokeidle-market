@@ -35,6 +35,8 @@
   .pid-why .step i{flex:none;width:20px;height:20px;border-radius:50%;background:#5a3fa0;color:#fff;font:900 11px/20px inherit;text-align:center;font-style:normal}
   .pid-why .step.used i{background:#2e7d3f}.pid-why .step.skip{opacity:.55}
   .pid-why img{width:13px!important;height:13px!important;vertical-align:-2px}
+  .pid-why-open{margin-left:10px;padding:2px 9px;border-radius:7px;border:2px solid #a77be8;background:#3d2547;color:#fff;font:800 11px inherit;cursor:pointer;vertical-align:1px}
+  .pid-why-open:hover{filter:brightness(1.2)}
   .pid-why .box{margin:6px 0;padding:7px 9px;border-radius:8px;background:#00000030;border:1px solid #ffffff14}
   .pidv{font-family:inherit}
   .pidv .pv-tiles{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:8px 0 10px}
@@ -153,7 +155,7 @@
       listed = `<div class="listed">No mercado agora por ${money(listing.price, listing.moeda, 16)} (${esc(listing.seller)})${disc != null ? ` · <span class="${disc >= PID.settings.minDeal / 100 ? 'good' : disc < 0 ? 'bad' : ''}">${disc >= 0 ? Math.round(disc * 100) + '% abaixo' : Math.round(-disc * 100) + '% acima'} do justo</span>` : ''}</div>`;
     }
     const row = (k, fn) => `<tr><td>${k}</td><td>${fn(vb.gold, 'gold')}</td><td>${fn(vb.orb, 'orb')}</td></tr>`;
-    return `<h3 class="fi-cartao-tit"><span>💰 Valor de mercado</span><em>${esc(f.nome || f.title || '')} · nota ${f.nota ?? '?'} · Nv ${f.lv ?? '?'}${f.shiny ? ' · shiny' : ''}</em></h3>
+    return `<h3 class="fi-cartao-tit"><span>💰 Valor de mercado</span>${WHY.closed ? '<button type="button" class="pid-why-open" title="mostrar o raciocínio do valor">🧭 Raciocínio</button>' : ''}<em>${esc(f.nome || f.title || '')} · nota ${f.nota ?? '?'} · Nv ${f.lv ?? '?'}${f.shiny ? ' · shiny' : ''}</em></h3>
       ${listed}
       <div class="pv-tiles">${tile(vb.gold, 'gold')}${tile(vb.orb, 'orb')}</div>
       <details><summary>Detalhes (anúncios e vendas)</summary>
@@ -198,6 +200,7 @@
       if (hero) hero.after(card); else body.prepend(card);
     }
     card.innerHTML = renderCard(f);
+    card.querySelector('.pid-why-open')?.addEventListener('click', () => { WHY.closed = false; WHY.open = true; saveWhy(); lastKey = ''; whyKey = ''; updateFicha(); });
     const placa = modal.querySelector('.fi-palco-placa');
     if (placa) {
       let chip = placa.querySelector('.pid-chip-host');
@@ -208,7 +211,8 @@
 
   // ---------------------------------------------------------------- "Raciocínio do valor" panel
   // A popup beside the Pokémon's detail modal that walks through how its value was reached.
-  const WHY = Object.assign({ open: true, moeda: 'gold' }, (() => { try { return JSON.parse(localStorage.getItem('pid.why') || '{}'); } catch { return {}; } })());
+  // open: expanded or minimized; closed: hidden for every Pokémon until reopened from the market value card
+  const WHY = Object.assign({ open: true, closed: false, moeda: 'gold' }, (() => { try { return JSON.parse(localStorage.getItem('pid.why') || '{}'); } catch { return {}; } })());
   const saveWhy = () => { try { localStorage.setItem('pid.why', JSON.stringify(WHY)); } catch { /* ignore */ } };
   let whyEl = null, whyKey = '', whyF = null;
   const agoPt = (t) => { const s = Math.round((Date.now() - t) / 1000); return s < 90 ? `há ${s} s` : s < 5400 ? `há ${Math.round(s / 60)} min` : s < 172800 ? `há ${Math.round(s / 3600)} h` : `há ${Math.round(s / 86400)} d`; };
@@ -298,7 +302,7 @@
   }
 
   function updateWhy(modal, f) {
-    if (!modal || !f || f.sp == null) { if (whyEl) whyEl.hidden = true; whyKey = ''; return; }
+    if (!modal || !f || f.sp == null || WHY.closed) { if (whyEl) whyEl.hidden = true; whyKey = ''; return; }
     if (!whyEl) {
       whyEl = document.createElement('div');
       whyEl.className = 'pid-why';
@@ -307,8 +311,9 @@
         const b = ev.target.closest('button[data-a]');
         if (!b) return;
         if (b.dataset.a === 'toggle') WHY.open = !WHY.open;
+        else if (b.dataset.a === 'close') { WHY.closed = true; lastKey = ''; } // the card then shows the reopen button
         else WHY.moeda = b.dataset.a;
-        saveWhy(); whyKey = ''; updateWhy(document.getElementById('ficha'), whyF);
+        saveWhy(); whyKey = ''; updateFicha();
       });
     }
     whyF = f;
@@ -320,7 +325,8 @@
     whyEl.classList.toggle('min', !WHY.open);
     const head = `<div class="wh"><b>🧭 Raciocínio do valor</b>
       ${WHY.open ? `<button data-a="gold" class="${WHY.moeda === 'gold' ? 'on' : ''}">${ico('gold', 13)} Coins</button><button data-a="orb" class="${WHY.moeda === 'orb' ? 'on' : ''}">${ico('orb', 13)} Gemas</button>` : ''}
-      <button data-a="toggle" title="${WHY.open ? 'recolher' : 'mostrar'}">${WHY.open ? '–' : 'mostrar'}</button></div>`;
+      <button data-a="toggle" title="${WHY.open ? 'minimizar' : 'mostrar'}">${WHY.open ? '–' : 'mostrar'}</button>
+      <button data-a="close" title="fechar (reabra pelo botão 🧭 no card Valor de mercado)">×</button></div>`;
     if (!WHY.open) { whyEl.innerHTML = head; return; }
     const listing = [...S.open.values()].find((r) => r.kind === 'pokemon' && f.pid != null && r.f.pid === f.pid);
     const vb = PID.val.valueBoth(f, listing?.id, true);

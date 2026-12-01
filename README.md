@@ -66,7 +66,7 @@ Run by hand instead: `python3 server/pid_server.py`.
   or the table of comparable real sales (paid price, price adjusted to this Pokémon's nota/level, weight, when),
   or the model's numbers, with skipped steps greyed out; 3. the cap by the cheapest equal-or-better listing;
   4. result: fair value, range, confidence and why, suggested listing price and how fast things sell near fair.
-  Collapsible (remembered); moves to the left or shrinks when there is no room on the right.
+  × closes it for every Pokémon (reopen with 🧭 Raciocínio in the market value card), – minimizes it; both remembered. Moves to the left or shrinks when there is no room on the right.
 - **Pokémon detail (bag, team or market "Ver ficha")**: a "💰 Market value" card under the header with
   fair value in 🪙 and 💎, cheapest equal-or-better ask, how many listings are equal or better, inferred
   sales (count, median, min–max, trend). If that Pokémon is listed right now, its price and deal %.

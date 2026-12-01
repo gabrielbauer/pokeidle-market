@@ -206,6 +206,15 @@ const MOCK = `
   await page.evaluate(() => document.querySelector('.pid-why button[data-a="orb"]').click());
   await page.waitForTimeout(500);
   await page.screenshot({ path: path.join(OUT, 'why-gems.png') });
+  // close (x), then reopen from the market value card
+  const closeTest = await page.evaluate(async () => {
+    const w = () => new Promise((r) => setTimeout(r, 600));
+    document.querySelector('.pid-why button[data-a="close"]').click(); await w();
+    const closed = { panelHidden: document.querySelector('.pid-why').hidden, reopenButton: !!document.querySelector('#ficha .pid-why-open') };
+    document.querySelector('#ficha .pid-why-open').click(); await w();
+    return { closed, reopened: { panelVisible: !document.querySelector('.pid-why').hidden, reopenButtonGone: !document.querySelector('#ficha .pid-why-open') } };
+  });
+  console.log('why close/reopen:', JSON.stringify(closeTest));
   // a "Novo anúncio" form as the game renders it (passoPreco)
   const sug = await page.evaluate(async () => {
     document.getElementById('ficha').classList.add('hidden');
