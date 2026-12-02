@@ -481,14 +481,17 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
     dealsState = { idx, list: out, map: new Map(out.map((d) => [d.r.id, d])) };
     PID.emitUi();
   }
+  // Background work starts in a task of its own: never inside the UI listener that asked (an async
+  // function runs synchronously up to its first await, i.e. a whole first slice).
+  const nextTask = () => new Promise((r) => setTimeout(r, 0));
   function deals() {
     if (!cache.idx || cache.v !== PID.version) {
       // stale or cold: rebuild in slices, then refresh deals; until then answer with the last result
-      if (!dealsJob) dealsJob = indexAsync().then((idx) => (dealsState.idx !== idx ? refreshDeals(idx) : null)).catch((e) => console.warn('[pid] deals', e)).finally(() => { dealsJob = null; });
+      if (!dealsJob) dealsJob = nextTask().then(() => indexAsync()).then((idx) => (dealsState.idx !== idx ? refreshDeals(idx) : null)).catch((e) => console.warn('[pid] deals', e)).finally(() => { dealsJob = null; });
       return dealsState.list;
     }
     const idx = cache.idx;
-    if (dealsState.idx !== idx && !dealsJob) dealsJob = refreshDeals(idx).catch((e) => console.warn('[pid] deals', e)).finally(() => { dealsJob = null; });
+    if (dealsState.idx !== idx && !dealsJob) dealsJob = nextTask().then(() => refreshDeals(idx)).catch((e) => console.warn('[pid] deals', e)).finally(() => { dealsJob = null; });
     return dealsState.list;
   }
   // Fresh deals (waits for the background refresh). For tests and exports.
@@ -597,5 +600,5 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
     return { rate, fee, options: out.sort((a, b) => a.coinsPerGem - b.coinsPerGem) };
   }
 
-  PID.val = { listingByPid: (pid) => current().byPid.get(pid) || null, realSaleCount: () => current().realSales, dealsAsync, swapOptions, model: () => current().model, undercut, lvEff, index, rate: () => current().rate, valueFor, valueBoth, deals, dealById, itemValue, itemDeal, FALLBACK_RATE };
+  PID.val = { newestSaleTs: () => { for (let i = S.events.length - 1; i >= 0; i--) if (S.events[i].type === 'sale') return S.events[i].ts; return null; }, listingByPid: (pid) => current().byPid.get(pid) || null, realSaleCount: () => current().realSales, dealsAsync, swapOptions, model: () => current().model, undercut, lvEff, index, rate: () => current().rate, valueFor, valueBoth, deals, dealById, itemValue, itemDeal, FALLBACK_RATE };
 })();

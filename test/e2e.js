@@ -207,6 +207,17 @@ const MOCK = `
   await page.waitForTimeout(500);
   await page.screenshot({ path: path.join(OUT, 'why-gems.png') });
   // close (x), then reopen from the market value card
+  // like a game modal: everything in <body> except the detail screen becomes inert
+  await page.evaluate(() => { for (const el of document.body.children) if (el.id !== 'ficha') el.inert = true; });
+  // real mouse clicks (page.mouse), not el.click(): inert only blocks real input
+  const box = await page.evaluate(() => { const r = document.querySelector('.pid-why button[data-a="gold"]').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+  await page.mouse.click(box.x, box.y); await page.waitForTimeout(500);
+  console.log('why click under inert body:', await page.evaluate(() => document.querySelector('.pid-why button[data-a="gold"]').classList.contains('on')));
+  const cbox = await page.evaluate(() => { const r = document.querySelector('.pid-why button[data-a="close"]').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+  await page.mouse.click(cbox.x, cbox.y); await page.waitForTimeout(700);
+  console.log('why closed by real click:', await page.evaluate(() => document.querySelector('.pid-why').hidden));
+  await page.evaluate(() => { for (const el of document.body.children) el.inert = false; document.querySelector('#ficha .pid-why-open')?.click(); });
+  await page.waitForTimeout(700);
   const closeTest = await page.evaluate(async () => {
     const w = () => new Promise((r) => setTimeout(r, 600));
     document.querySelector('.pid-why button[data-a="close"]').click(); await w();

@@ -438,10 +438,19 @@
       $('cat').innerHTML = [...S.catalog.values()].sort((a, b) => b.count - a.count).map((c) => `<tr data-cat="${esc(c.key)}" style="cursor:pointer"><td class="l">${esc(c.key)}${c.samples.length ? '' : ' <span class="dim">(count only)</span>'}</td><td>${c.count}</td><td class="dim">${U.ago(c.lastAt)}</td></tr>`).join('');
     }
 
+    // Counted once per finished deals list (the list object changes only when a refresh finishes).
+    let badgeList = null, badgeN = 0, badgeOpenAt = 0;
     function updateBadge() {
-      const min = PID.settings.minDeal / 100;
-      const n = PID.val.deals().filter((d) => d.discount != null && d.discount >= min && !d.parked && !d.suspect && d.r.firstSeen > UI.lastOpenAt).length;
-      const b = $('badge'); b.hidden = !n || UI.open; b.textContent = n > 99 ? '99+' : n;
+      const list = PID.val.deals();
+      if (list !== badgeList || badgeOpenAt !== UI.lastOpenAt) {
+        const min = PID.settings.minDeal / 100;
+        badgeN = 0;
+        for (const d of list) if (d.discount != null && d.discount >= min && !d.parked && !d.suspect && d.r.firstSeen > UI.lastOpenAt) badgeN++;
+        badgeList = list; badgeOpenAt = UI.lastOpenAt;
+      }
+      const b = $('badge'), hide = !badgeN || UI.open, txt = badgeN > 99 ? '99+' : String(badgeN);
+      if (b.hidden !== hide) b.hidden = hide;
+      if (b.textContent !== txt) b.textContent = txt;
     }
 
     function renderStatus() {

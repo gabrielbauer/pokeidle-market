@@ -12,7 +12,7 @@
   const FEE_GOLD = 0.15;
 
   const CSS = `
-  .pid-why{position:fixed;z-index:2147483000;width:380px;box-sizing:border-box;max-height:86vh;display:flex;flex-direction:column;border-radius:12px;border:2px solid #a77be8;background:linear-gradient(#3d2547,#2a1820);color:#f3e3d3;box-shadow:0 0 0 2px #24121a,0 12px 32px #000c;font:13px/1.45 system-ui,"Segoe UI",sans-serif}
+  .pid-why{position:fixed;z-index:2147483000;pointer-events:auto;width:380px;box-sizing:border-box;max-height:86vh;display:flex;flex-direction:column;border-radius:12px;border:2px solid #a77be8;background:linear-gradient(#3d2547,#2a1820);color:#f3e3d3;box-shadow:0 0 0 2px #24121a,0 12px 32px #000c;font:13px/1.45 system-ui,"Segoe UI",sans-serif}
   .pid-why.min{max-height:none;width:auto}
   .pid-why .wh{display:flex;align-items:center;gap:8px;padding:9px 12px;border-bottom:2px solid #5c3540;cursor:default}
   .pid-why .wh b{flex:1;font-size:13px;font-weight:900;letter-spacing:1px;text-transform:uppercase;color:#f6e7d7}
@@ -309,8 +309,7 @@
         ${m === 'orb' && v.fair != null ? '<div class="muted">Gemas são números inteiros: arredondado.</div>' : ''}</div>
       ${v.list != null ? `<p><b>Para vender: anuncie por ${M(v.list)}</b> <span class="muted">(${m === 'gold' ? '2% abaixo do justo' : '1 gema abaixo do justo'}${v.similarFrom != null && v.list > undercut0(fairShown, m) ? ', sem ficar abaixo do anúncio um pouco pior mais barato' : ''})</span>.</p>
         <p class="muted">Nas vendas observadas: anúncios até ~16% acima do justo venderam ~54% em 12h (a maioria na 1ª hora); mais de 49% acima, só ~5%.</p>` : ''}`);
-    const last = PID.state.scan.lastEnd;
-    parts.push(`<p class="muted" style="margin-top:10px">Dados: ${PID.val.realSaleCount()} vendas reais (30 dias) · último scan ${last ? agoPt(last) : 'nunca'}.</p>`);
+    parts.push(`<p class="muted" style="margin-top:10px">Dados: ${PID.val.realSaleCount()} vendas reais (30 dias) · venda mais recente ${(() => { const t = PID.val.newestSaleTs(); return t ? agoPt(t) : '—'; })()}.</p>`);
     return parts.join('');
   }
   const undercut0 = (x, m) => (x == null ? null : PID.val.undercut(x, m));
@@ -335,7 +334,9 @@
     if (!whyEl) {
       whyEl = document.createElement('div');
       whyEl.className = 'pid-why';
-      document.body.appendChild(whyEl);
+      // Outside <body>: while a game modal is open the game makes the rest of <body> non-interactive
+      // (the panel's buttons did nothing). The main $ panel lives here too.
+      document.documentElement.appendChild(whyEl);
       whyEl.addEventListener('click', (ev) => {
         const b = ev.target.closest('button[data-a]');
         if (!b) return;
