@@ -549,6 +549,62 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
     return { r, v, parked: false, discount: usable ? 1 - r.price / v.fair : null };
   }
 
+  // ---------------------------------------------------------------- stones: price to list at (coins)
+  // Checked on 15.5 h of real stone sales (76 checkpoints, predicting the next 3 h's unit price):
+  //   count median ×1.10 · unit-weighted ×1.08 · + intruders out + recency ×1.07 · book wall ×1.06 ·
+  //   min(clean sales, wall) ×1.07 with no bias  <- fair value
+  // Intruders: sales far below the unit-weighted price (often tiny lots), and cheap listings under 80% of
+  // it, which get bought at once and say nothing about where the real stock (the "wall") is.
+  const isStone = (id) => S.items.get(Number(id))?.categoria === 'stone';
+  function stoneQuote(itemId, idxArg) {
+    const idx = idxArg || current(), id = Number(itemId), now = clock();
+    const sales = (idx.itemSalesBy.get(id + '|gold') || []).filter((e) => e.type === 'sale' && e.price > 0);
+    // your own listings (any of your accounts) are not competition: leave them out of the book
+    const mine = PID.myNicks();
+    const book = (idx.itemsOpen.get(id)?.gold || []).filter((r) => !mine.has(String(r.seller ?? '').toLowerCase()));
+    const out = { itemId: id, name: S.items.get(id)?.nome ?? '#' + id, sales: sales.length, book: book.length, ref: null, wall: null, fair: null, list: null, mode: null };
+    out.bookUnits = book.reduce((a, r) => a + (r.qtd || 1), 0);
+    out.mine = (idx.itemsOpen.get(id)?.gold || []).filter((r) => mine.has(String(r.seller ?? '').toLowerCase()));
+    if (sales.length) {
+      const all = sales.map((e) => [e.price, e.qty || 1]);
+      const m0 = wq(all, 0.5);
+      out.saleIntruders = sales.filter((e) => e.price < 0.5 * m0 || e.price > 2 * m0);
+      const clean = sales.filter((e) => e.price >= 0.5 * m0 && e.price <= 2 * m0);
+      const w = clean.map((e) => [e.price, (e.qty || 1) * decay(e.ts, now, 6)]);
+      out.ref = wq(w, 0.5); out.refP25 = wq(w, 0.25); out.refP75 = wq(w, 0.75);
+      const day = sales.filter((e) => now - e.ts <= 24 * HOUR);
+      out.units24h = day.reduce((a, e) => a + (e.qty || 1), 0);
+      out.lots24h = day.length;
+      out.recent = sales.slice(-12).reverse();
+    }
+    if (book.length) {
+      const cut = out.ref != null ? 0.8 * out.ref : 0;
+      out.bookIntruders = book.filter((r) => r.price < cut);
+      out.intruderUnits = out.bookIntruders.reduce((a, r) => a + (r.qtd || 1), 0);
+      let cum = 0;
+      for (const r of book) {
+        if (r.price < cut) continue;
+        cum += r.qtd || 1;
+        if (cum >= Math.max(30, 0.02 * out.bookUnits)) { out.wall = r.price; out.wallId = r.id; break; }
+      }
+      out.cheapest = book[0].price;
+    }
+    if (out.ref != null && out.wall != null) out.fair = Math.min(out.ref, out.wall);
+    else out.fair = out.ref ?? out.wall;
+    // price to list at: first in line under the wall when the wall is where things sell; in thin markets
+    // (wall far above the trades) the clean sales price, since the asks above it do not sell
+    if (out.wall != null && (out.ref == null || out.wall <= out.ref * 1.05)) { out.list = Math.max(1, out.wall - 1); out.mode = 'wall'; }
+    else if (out.ref != null) { out.list = Math.round(out.ref); out.mode = 'sales'; }
+    if (out.list != null) out.receive = Math.floor(out.list * (1 - PID.settings.goldFeePct / 100));
+    out.conf = out.sales >= 20 && out.book >= 10 ? 'high' : out.sales >= 5 ? 'ok' : out.fair != null ? 'low' : 'none';
+    return out;
+  }
+  function stoneQuotes() {
+    const idx = current(), ids = new Set();
+    for (const i of S.items.values()) if (i.categoria === 'stone') ids.add(i.itemId);
+    return [...ids].map((id) => stoneQuote(id, idx)).sort((a, b) => (b.units24h || 0) - (a.units24h || 0));
+  }
+
   // ---------------------------------------------------------------- coins -> gems
   // Buy an item with coins at the cheapest asks, sell it for gems just under the cheapest gem ask
   // (never above what it really sells for), pay the market fee. Lower coins-per-gem = better.
@@ -600,5 +656,5 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
     return { rate, fee, options: out.sort((a, b) => a.coinsPerGem - b.coinsPerGem) };
   }
 
-  PID.val = { newestSaleTs: () => { for (let i = S.events.length - 1; i >= 0; i--) if (S.events[i].type === 'sale') return S.events[i].ts; return null; }, listingByPid: (pid) => current().byPid.get(pid) || null, realSaleCount: () => current().realSales, dealsAsync, swapOptions, model: () => current().model, undercut, lvEff, index, rate: () => current().rate, valueFor, valueBoth, deals, dealById, itemValue, itemDeal, FALLBACK_RATE };
+  PID.val = { isStone, stoneQuote, stoneQuotes, newestSaleTs: () => { for (let i = S.events.length - 1; i >= 0; i--) if (S.events[i].type === 'sale') return S.events[i].ts; return null; }, listingByPid: (pid) => current().byPid.get(pid) || null, realSaleCount: () => current().realSales, dealsAsync, swapOptions, model: () => current().model, undercut, lvEff, index, rate: () => current().rate, valueFor, valueBoth, deals, dealById, itemValue, itemDeal, FALLBACK_RATE };
 })();

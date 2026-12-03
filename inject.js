@@ -382,11 +382,44 @@
     return { f: { sp, nome, lv, nota: null, shiny: shinyDom }, how: 'nota desconhecida: abra a ficha antes para um valor exato', rough: true };
   }
 
+  // Stones: the dialog's artwork carries the item id (data-dlg-item), whatever the UI language.
+  function stoneSuggestion(form, inp, itemId) {
+    let box = form.querySelector('.pid-sug');
+    const key = 'stone|' + itemId + '|' + PID.viewVersion;
+    if (box && box.dataset.key === key) return;
+    if (!box) {
+      box = document.createElement('div');
+      box.className = 'pid-sug';
+      (inp.closest('label') || inp).after(box);
+      box.addEventListener('click', (ev) => {
+        const b = ev.target.closest('button[data-m]');
+        if (!b) return;
+        ev.preventDefault();
+        const btn = form.querySelector(`.cm-moeda[data-moeda="${b.dataset.m}"]`);
+        if (btn && !btn.classList.contains('on') && !btn.disabled) btn.click();
+        inp.value = b.dataset.v;
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    }
+    box.dataset.key = key;
+    const q = PID.val.stoneQuote(itemId);
+    const fee = PID.settings.goldFeePct / 100;
+    const bt = (v, title, sub) => (v == null ? `<button type="button" disabled><small>${title}</small><b>–</b><small>sem dados</small></button>`
+      : `<button type="button" data-m="gold" data-v="${Math.round(v)}"><small>${ico('gold')} ${title}</small><b>${U.exact(v, 'gold', 18)}</b><small>${sub} · recebe ${U.exact(Math.floor(v * (1 - fee)), 'gold', 12)}/un</small></button>`);
+    const fast = q.mode === 'wall' ? q.list : null;
+    box.innerHTML = `<div class="t">🪨 ${esc(q.name)}: preço por unidade (clique para usar)</div>
+      <div class="bts">${bt(fast ?? q.list, fast != null ? 'Vender rápido' : 'Anunciar por', fast != null ? '1 coin abaixo do muro' : 'preço das vendas reais')}${bt(q.ref, 'Preço de venda', 'vendas reais, sem intrusos')}</div>
+      <div class="n">Justo ${U.exact(q.fair, 'gold', 12)} · muro ${U.exact(q.wall, 'gold', 12)}${q.bookIntruders?.length ? ` (ignorados ${q.bookIntruders.length} anúncios intrusos, ${q.intruderUnits} un)` : ''} · ${q.units24h ?? 0} un vendidas em 24h. Detalhes na aba Pedras do painel ($).</div>`;
+  }
+
   function updateListingDialog() {
     const inp = document.getElementById('cm-preco');
     if (!inp) return;
     const form = inp.closest('.cm-form');
     if (!form) return;
+    const dlg = form.closest('.modal-caixa, .folha, [class*="caixa"]') || document;
+    const itemId = Number(dlg.querySelector('[data-dlg-item]')?.dataset.dlgItem) || null;
+    if (itemId && PID.val.isStone(itemId)) { stoneSuggestion(form, inp, itemId); return; }
     const t = identifyListingTarget(form);
     let box = form.querySelector('.pid-sug');
     if (!t) { box?.remove(); return; }

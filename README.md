@@ -93,6 +93,23 @@ price, level, shiny, nota, IV, potência, quality). Each scan reads it (`market.
 items): newest pages until nothing new, then the older history a chunk per scan. Rows are stored as confirmed
 `sale` events (auctions of banned accounts, deposits and withdrawals are skipped) and shared through the server.
 
+## Pedras (stones): price to list at, in coins
+Panel tab **Pedras** (one row per stone) and the game's "Novo anúncio" dialog for a stone (one click fills it).
+- **Intruders**: cheap listings under 80% of the sales price (almost always a few units, bought at once) and
+  sales far below/above the unit-weighted price. They say nothing about where the market is and are ignored.
+- **Sales price**: real sales (price table) weighted by **units** (a 500-unit lot counts 500×, a 2-unit lot 2×),
+  recent sales weigh more (6 h half-life), intruders removed.
+- **Wall**: where the real stock starts in the order book, after skipping intruders (≥ 2% of the listed
+  units, min. 30). Your own listings (all your accounts: nicks reported to the shared server + Settings →
+  Meus nicks) are left out: they are not competition.
+- **Fair** = min(sales price, wall). **List at**: 1 coin under the wall when the wall is where things sell;
+  in thin markets (wall far above the trades, e.g. Rock Stone 375k vs 58k) the sales price.
+- Checked on 15.5 h of real stone sales (76 checkpoints, predicting the unit price of the next 3 h):
+  count median ×1.10, unit-weighted ×1.08, + intruders out + recency ×1.07, wall ×1.06,
+  **min(sales, wall) ×1.07 with no bias** (62% within 10%).
+- Exact numbers (41.126, not 41k): stones compete coin by coin. Click a stone for its order book (intruders,
+  wall, your listings marked) and recent sales.
+
 ## Coins → Gems
 For every item: buy at the cheapest coin ask, list for gems one gem under the cheapest gem ask (never above
 what it really sold for recently), minus the gem fee (setting, default 15%). Ranked by coins spent per gem;

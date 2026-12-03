@@ -52,6 +52,7 @@ class Store:
         row = self.db.execute("SELECT v FROM meta WHERE k='seq'").fetchone()
         self.seq = int(row[0]) if row else 0
         self.lease = {"client": None, "nick": None, "until": 0}
+        self.nicks = {}  # client id -> game nick of every profile that talks to the server (your own accounts)
 
     def next_seq(self):
         self.seq += 1
@@ -139,6 +140,8 @@ class Store:
     def take_lease(self, client, nick, want):
         now = time.time()
         with self.lock:
+            if client and nick and nick != client:
+                self.nicks[client] = nick
             L = self.lease
             free = L["client"] is None or L["until"] < now
             if want and (free or L["client"] == client):
@@ -146,7 +149,8 @@ class Store:
             elif not want and L["client"] == client:
                 L.update(client=None, nick=None, until=0)
             return {"granted": L["client"] == client and L["until"] >= now,
-                    "holder": L["client"], "nick": L["nick"], "until": int(L["until"] * 1000)}
+                    "holder": L["client"], "nick": L["nick"], "until": int(L["until"] * 1000),
+                    "nicks": sorted(set(self.nicks.values()))}
 
 
 def make_handler(store):

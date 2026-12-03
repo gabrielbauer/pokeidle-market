@@ -19,6 +19,7 @@
     historyPagesIncremental: 20,
     gemFeePct: 15,              // market fee when selling for gems (the game uses bands; adjust if needed)
     goldFeePct: 15,
+    myNicks: '',                // extra nicks of your own accounts (comma separated), left out of the stone order books
     maxPages: 800,
     // valuation
     minDeal: 15,
@@ -113,6 +114,15 @@
     return null;
   };
 
+  // Your own game nicks: this profile's, the ones every profile reported to the shared server, and the setting.
+  PID.myNicks = () => {
+    const out = new Set();
+    if (PID.state?.nick) out.add(PID.state.nick.toLowerCase());
+    for (const n of PID.syncState?.nicks || []) out.add(String(n).toLowerCase());
+    for (const n of String(PID.settings.myNicks || '').split(',')) if (n.trim()) out.add(n.trim().toLowerCase());
+    return out;
+  };
+
   // ---------- helpers
   const U = (PID.util = {});
   U.num = (v) => {
@@ -147,6 +157,8 @@
   // The game's own coin/gem icons (served by pokeidle.io).
   U.ICON = { gold: '/assets/site/assets/ui/moeda-ouro.png', orb: '/img/moeda-gema.png' };
   U.icon = (moeda, px = 14) => (moeda === 'orb' || moeda === 'gold' ? `<img src="${U.ICON[moeda]}" alt="${moeda === 'orb' ? 'gemas' : 'coins'}" style="width:${px}px;height:${px}px;vertical-align:-2px;image-rendering:pixelated;margin:0 2px">` : '');
+  // exact amount (stones compete coin by coin): 41.126 instead of 41k
+  U.exact = (n, moeda, px) => (n == null || !Number.isFinite(n) ? '–' : Math.round(n).toLocaleString('pt-BR') + (moeda ? U.icon(moeda, px) : ''));
   U.money = (n, moeda, px) => (n == null || !Number.isFinite(n) ? '–' : U.short(n) + (moeda ? U.icon(moeda, px) : ''));
   U.pct = (x) => (x == null || !Number.isFinite(x) ? '–' : Math.round(x * 100) + '%');
   U.ago = (t) => {

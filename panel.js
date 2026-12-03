@@ -69,7 +69,7 @@
     <div class="win" id="win">
       <header id="drag"><img class="logo" src="${U.ICON.gold}" alt=""><b>Valor de mercado</b><span class="st" id="status"></span>
         <button id="scan" class="pri">Scan now</button><button id="x" title="Close (Alt+M)">✕</button></header>
-      <nav id="tabs"><button data-tab="deals">Deals</button><button data-tab="items">Items</button><button data-tab="swap">Coins → Gems</button><button data-tab="sales">Sales log</button><button data-tab="debug">Debug</button><button data-tab="settings">Settings</button></nav>
+      <nav id="tabs"><button data-tab="deals">Deals</button><button data-tab="items">Items</button><button data-tab="stones">Pedras</button><button data-tab="swap">Coins → Gems</button><button data-tab="sales">Sales log</button><button data-tab="debug">Debug</button><button data-tab="settings">Settings</button></nav>
 
       <div class="pane" id="p-deals">
         <div class="bar">
@@ -113,6 +113,20 @@
           <p class="dim" style="padding:8px 12px">Buy the item with coins (cheapest asks), list it for gems one gem under the cheapest gem ask (never above the price it really sells for), receive it minus the fee. Plans are capped at about one day of gem sales so your listings actually sell. Prices move: check the item before buying.</p></div>
       </div>
 
+      <div class="pane" id="p-stones">
+        <div class="bar"><span class="dim" id="stoneInfo"></span></div>
+        <div class="tw"><table><thead><tr>
+          <th class="l">Pedra</th><th title="units sold in coins in the last 24 h (lots)">Vendidas 24h</th>
+          <th title="unit price of real sales: weighted by units, recent sales weigh more, intruder sales removed">Preço de venda</th>
+          <th title="where the real stock starts in the order book, after skipping cheap intruders">Muro</th>
+          <th title="cheap listings under 80% of the sales price: bought at once, ignored">Intrusos</th>
+          <th title="fair value = min(sales price, wall)">Justo</th>
+          <th title="price per unit to list at">Anunciar por</th><th title="after the market fee">Você recebe</th>
+          <th>Listados</th><th class="l">Conf</th></tr></thead>
+          <tbody id="stoneRows"></tbody></table><div class="empty" id="stoneEmpty" hidden></div>
+          <p class="dim" style="padding:8px 12px">Clique numa pedra para ver o livro de ofertas e as vendas. Intrusos = anúncios baratos (abaixo de 80% do preço de venda, quase sempre poucas unidades) e vendas muito abaixo/acima da média: são comprados ou acontecem na hora e não dizem onde o mercado está. O muro é onde o estoque de verdade começa (≥ 2% das unidades anunciadas, mín. 30). Justo = o menor entre o preço de venda e o muro (testado: ±7% do preço das 3 h seguintes, sem viés).</p></div>
+      </div>
+
       <div class="pane" id="p-sales"><div class="bar">
         <label>Show <select id="evFilter"><option value="sale">real sales (price table)</option><option value="inferred">inferred (gone / partial)</option><option value="">everything</option></select></label>
         <label>Name <input class="wide" type="text" id="evSearch"></label>
@@ -140,6 +154,7 @@
           <label>Check above <input type="number" id="maxDeal"> %</label>
           <label title="fee when selling for gems (the game uses bands by value)">Gem fee <input type="number" id="gemFeePct"> %</label>
           <label><input type="checkbox" id="scanHistory">read the game's price table (real sales)</label>
+          <label title="nicks of all your accounts, comma separated: your listings are not counted as competition (profiles that use the shared server are added automatically)">Meus nicks <input class="wide" type="text" id="myNicks" style="width:220px"></label>
           <label>Min comps <input type="number" id="minComps"></label>
           <label>Min sales <input type="number" id="minSales"></label>
           <label>Sales window <input type="number" id="salesWindowDays"> days</label>
@@ -197,7 +212,7 @@
       const s = PID.settings;
       $('autoScan').checked = s.autoScan; $('intervalMin').value = s.intervalMin; $('delayMs').value = s.delayMs;
       $('sGold').checked = s.pokemonMoedas.includes('gold'); $('sOrb').checked = s.pokemonMoedas.includes('orb'); $('scanItems').checked = s.scanItems;
-      $('sMinDeal').value = s.minDeal; $('scanHistory').checked = s.scanHistory;
+      $('sMinDeal').value = s.minDeal; $('scanHistory').checked = s.scanHistory; $('myNicks').value = s.myNicks || '';
       for (const k of ['gemFeePct', 'fairQuantile', 'maxDeal', 'minComps', 'minSales', 'salesWindowDays', 'notaWindow', 'parkedFactor']) $(k).value = s[k];
       $('useServer').checked = s.useServer; $('serverUrl').value = s.serverUrl; $('scanWhenServerDown').checked = s.scanWhenServerDown;
       $('logAll').checked = s.logAll; $('ignoreTypes').value = s.ignoreTypes.join(',');
@@ -208,7 +223,7 @@
       PID.saveSettings({
         autoScan: $('autoScan').checked, intervalMin: n('intervalMin', 2, 7), delayMs: n('delayMs', 300, 450),
         pokemonMoedas: [$('sGold').checked && 'gold', $('sOrb').checked && 'orb'].filter(Boolean), scanItems: $('scanItems').checked,
-        minDeal: n('sMinDeal', 0, 15), gemFeePct: $('gemFeePct').value === '' ? 15 : Math.max(0, Number($('gemFeePct').value)), scanHistory: $('scanHistory').checked, fairQuantile: Math.min(0.5, Math.max(0.05, Number($('fairQuantile').value) || 0.2)), maxDeal: n('maxDeal', 20, 60), minComps: n('minComps', 1, 5), minSales: n('minSales', 1, 3), salesWindowDays: n('salesWindowDays', 1, 14),
+        minDeal: n('sMinDeal', 0, 15), gemFeePct: $('gemFeePct').value === '' ? 15 : Math.max(0, Number($('gemFeePct').value)), scanHistory: $('scanHistory').checked, myNicks: $('myNicks').value, fairQuantile: Math.min(0.5, Math.max(0.05, Number($('fairQuantile').value) || 0.2)), maxDeal: n('maxDeal', 20, 60), minComps: n('minComps', 1, 5), minSales: n('minSales', 1, 3), salesWindowDays: n('salesWindowDays', 1, 14),
         notaWindow: n('notaWindow', 0, 0.35), parkedFactor: n('parkedFactor', 1.5, 5),
         useServer: $('useServer').checked, serverUrl: ($('serverUrl').value.trim() || PID.DEFAULTS.serverUrl), scanWhenServerDown: $('scanWhenServerDown').checked,
         logAll: $('logAll').checked, ignoreTypes: $('ignoreTypes').value.split(',').map((x) => x.trim()).filter(Boolean),
@@ -243,6 +258,8 @@
     });
 
     root.addEventListener('click', (e) => {
+      const st = e.target.closest('tr[data-stone]');
+      if (st) { const id = Number(st.dataset.stone); stoneOpen.has(id) ? stoneOpen.delete(id) : stoneOpen.add(id); renderStones(); return; }
       const tr = e.target.closest('tr.r');
       if (tr) { const id = tr.dataset.id; expanded.has(id) ? expanded.delete(id) : expanded.add(id); renderDeals(); return; }
       const c = e.target.closest('tr[data-cat]');
@@ -365,6 +382,47 @@
       $('itemEmpty').textContent = 'No item data yet (waits for the first scan or for you to open the Itens tab).';
     }
 
+    // ---------- stones
+    const stoneOpen = new Set();
+    function stoneDetail(q) {
+      const mine = PID.myNicks();
+      const book = (PID.val.index().itemsOpen.get(q.itemId)?.gold || []).slice(0, 25);
+      let cum = 0;
+      const bookRows = book.map((r) => {
+        const own = mine.has(String(r.seller ?? '').toLowerCase());
+        if (!own) cum += r.qtd || 1;
+        const intr = !own && q.ref != null && r.price < 0.8 * q.ref, wall = r.id === q.wallId;
+        return `<tr><td class="l">${own ? '<span class="chip c-ok">você</span>' : intr ? '<span class="chip c-low">intruso</span>' : wall ? '<span class="chip c-high">muro</span>' : ''}</td><td>${U.exact(r.price, 'gold')}</td><td>${r.qtd}</td><td class="dim">${cum}</td><td class="l dim">${esc(r.seller ?? '')}</td></tr>`;
+      }).join('');
+      const m0 = q.ref;
+      const saleRows = (q.recent || []).map((e) => {
+        const intr = q.saleIntruders?.includes(e);
+        return `<tr><td class="l">${intr ? '<span class="chip c-low">intruso</span>' : ''}</td><td>${U.exact(e.price, 'gold')}</td><td>${e.qty}</td><td class="dim">${U.ago(e.ts)}</td><td class="l dim">${esc(e.seller ?? '')} → ${esc(e.buyer ?? '')}</td></tr>`;
+      }).join('');
+      void m0;
+      return `<tr class="det"><td colspan="10"><div style="display:grid;grid-template-columns:1fr 1fr;gap:14px">
+        <div><b>Livro de ofertas (coins, mais barato primeiro)</b><table><thead><tr><th class="l"></th><th>Preço/un</th><th>Qtd</th><th>Acumulado</th><th class="l">Vendedor</th></tr></thead><tbody>${bookRows || '<tr><td colspan="5" class="dim">sem anúncios</td></tr>'}</tbody></table></div>
+        <div><b>Vendas reais recentes</b><table><thead><tr><th class="l"></th><th>Preço/un</th><th>Qtd</th><th>Quando</th><th class="l">Vendedor → comprador</th></tr></thead><tbody>${saleRows || '<tr><td colspan="5" class="dim">sem vendas</td></tr>'}</tbody></table></div></div>
+        <p>${q.mode === 'wall' ? `Anunciar <b>1 coin abaixo do muro</b> (${U.exact(q.wall, 'gold')}): você fica na frente da fila de quem vende de verdade.` : q.mode === 'sales' ? `O muro (${q.wall != null ? U.exact(q.wall, 'gold') : 'nenhum'}) está muito acima das vendas: anunciar <b>no preço de venda</b> (${U.exact(q.ref, 'gold')}), porque os anúncios caros não vendem.` : 'Sem dados suficientes.'}
+        ${q.units24h ? ` O mercado absorveu <b>${q.units24h}</b> unidades em 24h: lotes muito maiores que isso podem demorar.` : ''}</p></td></tr>`;
+    }
+    function renderStones() {
+      if (!UI.open || UI.tab !== 'stones') return;
+      const qs = PID.val.stoneQuotes();
+      $('stoneInfo').textContent = `${qs.length} pedras · taxa do mercado ${PID.settings.goldFeePct}% · preços por unidade, em coins`;
+      $('stoneRows').innerHTML = qs.map((q) => `<tr class="r" data-stone="${q.itemId}">
+        <td class="l name">${esc(q.name)}</td>
+        <td>${q.units24h ?? 0} <span class="dim">(${q.lots24h ?? 0})</span></td>
+        <td>${U.exact(q.ref, 'gold')}</td><td>${U.exact(q.wall, 'gold')}</td>
+        <td class="dim">${q.bookIntruders?.length ? `${q.bookIntruders.length} · ${q.intruderUnits} un` : '–'}</td>
+        <td>${U.exact(q.fair, 'gold')}</td>
+        <td><span class="list">${q.list != null ? U.exact(q.list, 'gold') : '–'}</span> <span class="dim">${q.mode === 'wall' ? 'muro−1' : q.mode === 'sales' ? 'venda' : ''}</span></td>
+        <td>${U.exact(q.receive, 'gold')}</td><td class="dim">${q.bookUnits} un</td>
+        <td class="l"><span class="chip c-${q.conf}">${q.conf}</span></td></tr>` + (stoneOpen.has(q.itemId) ? stoneDetail(q) : '')).join('');
+      $('stoneEmpty').hidden = qs.length > 0;
+      $('stoneEmpty').textContent = 'Sem dados de pedras ainda: aparecem depois do primeiro scan de itens.';
+    }
+
     // ---------- coins -> gems
     $('swapBudget').addEventListener('input', () => renderSwap());
     $('more').addEventListener('click', () => { dealRows += 100; renderDeals(); });
@@ -461,7 +519,7 @@
       $('status').textContent = [sock, db, s.running ? 'scanning ' + s.progress : 'last scan ' + U.ago(s.lastEnd), `${S.open.size} listings`, s.lastError ? '⚠ ' + s.lastError : ''].filter(Boolean).join(' · ');
       $('scan').textContent = s.running ? 'Stop' : 'Scan now';
     }
-    function renderAll() { renderStatus(); renderDeals(); renderItems(); renderSwap(); renderSales(); renderDebug(); }
+    function renderAll() { renderStatus(); renderDeals(); renderItems(); renderStones(); renderSwap(); renderSales(); renderDebug(); }
     // UI listener: skipped while the tab is hidden. With the panel closed it only refreshes the $ badge,
     // which reads the last finished deals (never blocks; the refresh runs in the background).
     PID.subscribe(() => { if (UI.open) renderAll(); else updateBadge(); }, { label: () => (UI.open ? `panel: ${UI.tab} tab` : 'panel: $ badge'), ui: true });

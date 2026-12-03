@@ -15,7 +15,7 @@
 
   const st = (PID.syncState = {
     client: clientId, connected: false, lastOk: 0, lastError: null, seq: lsGet('pid.seq', 0),
-    lease: { granted: false, nick: null, holder: null }, outbox: 0, uploading: null, counts: null,
+    lease: { granted: false, nick: null, holder: null }, outbox: 0, uploading: null, counts: null, nicks: lsGet('pid.nicks', []),
   });
 
   // ---------- transport: page -> bridge.js (isolated world) -> bg.js -> localhost
@@ -127,6 +127,8 @@
     ok();
     const changed = r.granted !== st.lease.granted || r.nick !== st.lease.nick;
     st.lease = r;
+    // nicks of all your profiles (each reports its own when renewing the lease): remembered locally too
+    if (Array.isArray(r.nicks) && r.nicks.length) { st.nicks = r.nicks; lsSet('pid.nicks', r.nicks); }
     if (changed) PID.bump();
   }
 
