@@ -263,12 +263,7 @@
     const used = v.basis || '';
     const step = (n, label, isUsed, body) => `<div class="step ${isUsed ? 'used' : 'skip'}"><i>${n}</i><div><b>${label}</b>${isUsed ? ' <span class="ok">← usado</span>' : ''}<div>${body}</div></div></div>`;
     const ev = [];
-    if (v.commodity && w.speciesFloor) {
-      const sf = w.speciesFloor;
-      ev.push(step('a', 'Vendas comuns desta espécie', true, `Mediana ponderada de <b>${sf.n}</b> vendas reais comuns desta espécie nas últimas <b>24h</b> (recentes pesam mais): <b>${M(sf.value)}</b>. Metade entre ${M(sf.p25)} e ${M(sf.p75)}.
-        <p class="muted">Com pelo menos ${st.speciesFloorMin} vendas comuns da espécie em 24h, elas valem mais que o piso geral (em gemas, algumas espécies comuns vendem bem acima de 5).</p>`));
-      if (w.floor) ev.push(step('b', 'Piso do mercado', false, `Mediana de ${w.floor.n} vendas comuns (qualquer espécie), ${w.floor.hours}h: ${M(w.floor.value)}.`));
-    } else if (v.commodity && w.floor) {
+    if (v.commodity && w.floor) {
       ev.push(step('a', 'Piso do mercado', true, `Mediana de <b>${w.floor.n}</b> vendas reais de pokemon comuns nas últimas <b>${w.floor.hours}h</b>: <b>${M(w.floor.value)}</b>. Metade foi vendida entre ${M(w.floor.p25)} e ${M(w.floor.p75)}.`));
     } else {
       const comps = (v.comps || []).slice().sort((a, b) => b.w - a.w);

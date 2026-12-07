@@ -33,7 +33,6 @@
     modelHalfLifeH: 6,       // sales model intercepts: same idea
     commodityNota: 3.7,      // below this nota (level <= 250, not shiny) a Pokémon trades at the market floor
     floorHours: 3,
-    speciesFloorMin: 5,      // common Pokémon: the species' own common sales of 24 h are used from this many on
     notaAdjust: 0.6,         // comparables: share of the nota slope applied when moving them to this Pokémon's nota           // the floor is the median commodity sale of the last N hours
     freeLevel: 250,
     fairQuantile: 0.2,       // where the species' price curve sits among its listings (low = cheap asks define value)          // levels up to this count as equal
