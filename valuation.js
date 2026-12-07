@@ -376,7 +376,10 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
     const real = pool.filter((e) => e.type === 'sale');
     const sl = real.length >= st.minSales ? real : pool;
     if (sl.length) {
-      const adj = sl.map((e) => [Math.exp(Math.log(e.price) + (f.nota != null && e.f.nota != null ? fit.b * (f.nota - e.f.nota) : 0) + fit.c * (lnF - lnL(e.f.lv))), decay(e.ts, now, st.salesHalfLifeH)]);
+      // 8 days of sales: moving comparables by the full nota slope overshot premium Pokémon by ~11%;
+      // damped (notaAdjust 0.6) it is unbiased. The level adjustment stays in full.
+      const kb = fit.b * st.notaAdjust;
+      const adj = sl.map((e) => [Math.exp(Math.log(e.price) + (f.nota != null && e.f.nota != null ? kb * (f.nota - e.f.nota) : 0) + fit.c * (lnF - lnL(e.f.lv))), decay(e.ts, now, st.salesHalfLifeH)]);
       if (explain) out.comps = sl.map((e, i) => ({ ts: e.ts, price: e.price, adj: adj[i][0], w: adj[i][1], nota: e.f.nota, lv: e.f.lv, seller: e.seller, buyer: e.buyer, real: e.type === 'sale' }));
       const raw = U.sorted(sl.map((e) => e.price));
       const recent = sl.filter((e) => now - e.ts < 6 * HOUR).map((e) => e.price), older = sl.filter((e) => now - e.ts >= 6 * HOUR).map((e) => e.price);
@@ -394,8 +397,22 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
     out.model = salesPrediction(idx, gk, moeda, f);
     const fl = idx.floor?.[moeda];
     out.commodity = isCommodity(f) && !!fl;
+    // Common Pokémon: the species' own common sales of the last 24 h when there are enough (8 days of data:
+    // gems x1.54 -> x1.40, coins unchanged), else the market-wide floor.
+    let spC = null;
+    if (isCommodity(f)) {
+      const day = (idx.sales.get(gk) || []).filter((e) => e.type === 'sale' && isCommodity(e.f) && now - e.ts <= 24 * HOUR);
+      if (day.length >= st.speciesFloorMin) {
+        const w = day.map((e) => [e.price, decay(e.ts, now, st.salesHalfLifeH)]);
+        spC = { value: wq(w, 0.5), n: day.length, p25: wq(w, 0.25), p75: wq(w, 0.75) };
+        if (moeda === 'orb') spC.value = Math.max(1, Math.round(spC.value));
+        out.commodity = true;
+      }
+    }
+    out.speciesFloor = spC;
     const cands = [];
-    if (out.commodity) { cands.push([fl.value, `piso do mercado (${fl.n} vendas comuns, ${fl.hours}h)`]); out.range = [fl.p25, fl.p75]; }
+    if (spC) { cands.push([spC.value, `vendas comuns da espécie (${spC.n}, 24h)`]); out.range = [spC.p25, spC.p75]; }
+    else if (out.commodity) { cands.push([fl.value, `piso do mercado (${fl.n} vendas comuns, ${fl.hours}h)`]); out.range = [fl.p25, fl.p75]; }
     else if (out.sales && out.sales.n >= st.minSales) { cands.push([out.sales.median, out.sales.onlyReal ? `${out.sales.n} vendas reais comparáveis` : `${out.sales.n} vendas comparáveis (inferidas)`]); out.range = [out.sales.p25, out.sales.p75]; }
     else if (out.model && out.model.n >= 1) cands.push([out.model.value, `modelo de vendas reais (${out.model.n} da espécie)`]);
     else if (out.curve != null) cands.push([out.curve, `curva da espécie (p${Math.round(st.fairQuantile * 100)})`]);
@@ -403,7 +420,7 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
     if (out.ask != null) cands.push([out.ask, 'mais barato igual ou melhor']);
     if (explain) {
       const A = idx.salesModel.A.get(gk), sfit = idx.salesModel.fits[moeda + (f.shiny ? '1' : '0')];
-      out.why = { cands: cands.map(([v, l]) => ({ value: v, label: l })), fit, floor: fl || null, modelA: A || null, modelFit: sfit || null,
+      out.why = { cands: cands.map(([v, l]) => ({ value: v, label: l })), fit, notaAdjust: st.notaAdjust, speciesFloor: spC, floor: fl || null, modelA: A || null, modelFit: sfit || null,
         lnL: lnF, nota: f.nota, commodityRule: { nota: st.commodityNota, level: st.freeLevel }, halfLife: st.salesHalfLifeH, minSales: st.minSales, rawFair: null };
     }
     if (cands.length) {
@@ -418,6 +435,7 @@ const saleTypes = () => (PID.settings.scanHistory ? SALE_TYPES_REAL : SALE_TYPES
     }
     const enoughAsks = out.groupN + 1 >= st.minComps;
     if (out.basis?.startsWith('piso')) { out.conf = fl.n >= 30 ? 'high' : 'ok'; return out; }
+    if (out.basis?.startsWith('vendas comuns')) { out.conf = spC.n >= 15 ? 'high' : 'ok'; return out; }
     if (out.sales?.onlyReal && out.sales.n >= st.minSales && out.basis?.includes('comparáveis')) { out.conf = f.shiny ? 'low' : out.sales.n >= 2 * st.minSales ? 'high' : 'ok'; return out; }
     if (out.basis?.startsWith('modelo')) { out.conf = f.shiny || out.model.n < 5 ? 'low' : 'ok'; return out; }
     out.conf = out.fair == null ? 'none'
